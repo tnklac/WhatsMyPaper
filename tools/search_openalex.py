@@ -1,0 +1,232 @@
+"""Search OpenAlex for candidate research papers."""
+
+import argparse
+import json
+import os
+import re
+import ssl
+from datetime import date
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+
+def get_results(endpoint, **params):
+    api_key = os.getenv("OPENALEX_API_KEY")
+    if api_key:
+        params["api_key"] = api_key
+    url = f"https://api.openalex.org/{endpoint}?{urlencode(params)}"
+    context = ssl.create_default_context()
+    system_ca = Path("/etc/ssl/certs/ca-certificates.crt")
+    if not os.getenv("SSL_CERT_FILE") and system_ca.is_file():
+        context.load_verify_locations(cafile=str(system_ca))
+    with urlopen(url, timeout=30, context=context) as response:
+        return json.load(response)["results"]
+
+
+def conference_proceedings(name, year_filter):
+    acl_name = "Annual Meeting of the Association for Computational Linguistics"
+    is_acl = name.casefold() in ("acl", acl_name.casefold())
+    if is_acl:
+        name = acl_name
+    filters = ["child_works_count:>0", f"title.search:{name}"]
+    if year_filter:
+        filters.append(year_filter)
+    candidates = get_results(
+        "works", filter=",".join(filters),
+        select="id,display_name,publication_year", per_page=100,
+    )
+    term = name.casefold()
+    if " " in term:
+        pattern = rf"(?<!\w){re.escape(term)}(?!\w)"
+    else:
+        pattern = rf"\({re.escape(term)}\)\s*[.,:]?\s*$"
+    return [
+        work for work in candidates
+        if re.search(pattern, work["display_name"].casefold())
+        and not re.search(r"\b(workshops?|challenge|findings)\b", work["display_name"].casefold())
+        and (not is_acl or re.search(r"\b(?:long|short) papers\b", work["display_name"], re.IGNORECASE))
+    ]
+
+
+def search_papers(
+    query: str | None = None,
+    *,
+    conference: str | None = None,
+    journal: str | None = None,
+    years: int | None = None,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    limit: int = 10,
+    include_abstract: bool = True,
+) -> dict:
+    """Retrieve candidate papers from OpenAlex and return a JSON-serializable result.
+
+    Args:
+        query: Topic keywords. Omit to browse by venue or year.
+        conference: Conference name, acronym, proceedings ID (W), or source ID (S).
+        journal: Full journal name or source ID (S). Use at most one venue filter.
+        years: Number of calendar years to include, counting the current year. Explicit year bounds take precedence.
+        start_year: First publication year to include in an explicit year range.
+        end_year: Last publication year to include in an explicit year range.
+        limit: Maximum number of papers to return, between 1 and 100.
+        include_abstract: Include abstracts when available.
+
+    Returns:
+        Candidate papers and the applied search scope, including any proceedings
+        years identified by the conference lookup.
+    """
+    if query is not None and not query.strip():
+        raise ValueError("Search terms cannot be blank.")
+    if any(name is not None and not name.strip() for name in (conference, journal)):
+        raise ValueError("The conference or journal name cannot be blank.")
+    if conference is not None and journal is not None:
+        raise ValueError("Specify either a conference or a journal.")
+    if not 1 <= limit <= 100:
+        raise ValueError("The result limit must be between 1 and 100.")
+    current_year = date.today().year
+
+    fields = "id,display_name,publication_year,doi,best_oa_location,primary_location,parent_works"
+    if include_abstract:
+        fields += ",abstract_inverted_index"
+    params = {"per_page": limit, "select": fields}
+    if query is not None:
+        query = query.strip()
+        params["search"] = query
+
+    filters = []
+    year_filter = None
+    year_range = None
+    if years is not None and start_year is None and end_year is None:
+        if not 1 <= years <= current_year:
+            raise ValueError(f"The number of years must be between 1 and {current_year}.")
+        start_year, end_year = current_year - years + 1, current_year
+    if start_year is not None or end_year is not None:
+        first_year = 1 if start_year is None else start_year
+        last_year = current_year if end_year is None else end_year
+        if not 1 <= first_year <= last_year <= current_year:
+            raise ValueError(f"The publication year range must be ordered and within 1 and {current_year}.")
+        year_range = {"from": first_year, "to": last_year}
+        year_filter = f"publication_year:{first_year}-{last_year}"
+        filters.append(year_filter)
+
+    proceedings_years = None
+    if conference is not None:
+        conference = conference.strip()
+        if re.fullmatch(r"S\d+", conference, re.IGNORECASE):
+            filters.append(f"primary_location.source.id:{conference.upper()}")
+        elif re.fullmatch(r"W\d+", conference, re.IGNORECASE):
+            filters.append(f"parent_works.id:{conference.upper()}")
+        else:
+            proceedings = conference_proceedings(conference, year_filter)
+            if not proceedings:
+                raise LookupError(
+                    f"No proceedings found for '{conference}'. "
+                    "Try the full conference name or an OpenAlex W or S ID."
+                )
+            proceedings_ids = [work["id"].rsplit("/", 1)[-1] for work in proceedings]
+            proceedings_years = sorted({
+                work["publication_year"] for work in proceedings if work.get("publication_year") is not None
+            })
+            filters.append(f"parent_works.id:{'|'.join(proceedings_ids)}")
+    elif journal is not None:
+        journal = journal.strip()
+        if re.fullmatch(r"S\d+", journal, re.IGNORECASE):
+            journal_id = journal.upper()
+        else:
+            sources = get_results(
+                "sources", search=journal, filter="type:journal", select="id,display_name", per_page=20,
+            )
+            matches = [source for source in sources if source["display_name"].casefold() == journal.casefold()]
+            if len(matches) != 1:
+                raise LookupError(
+                    f"Could not identify journal '{journal}'. Use the full journal name or an OpenAlex S ID."
+                )
+            journal_id = matches[0]["id"].rsplit("/", 1)[-1]
+        filters.append(f"primary_location.source.id:{journal_id}")
+    if filters:
+        params["filter"] = ",".join(filters)
+
+    papers = []
+    for work in get_results("works", **params):
+        location = work.get("best_oa_location") or {}
+        source = (work.get("primary_location") or {}).get("source") or {}
+        parents = work.get("parent_works") or []
+        venue = source.get("display_name") if source.get("type") in ("journal", "conference") else None
+        if parents and (conference is not None or venue is None):
+            venue = parents[0].get("display_name") or venue
+        paper = {
+            "id": work["id"],
+            "title": work.get("display_name"),
+            "venue": venue,
+            "year": work.get("publication_year"),
+            "doi": work.get("doi"),
+            "pdf_url": location.get("pdf_url"),
+        }
+        if include_abstract:
+            index = work.get("abstract_inverted_index") or {}
+            words = sorted((pos, word) for word, positions in index.items() for pos in positions)
+            paper["abstract"] = " ".join(word for _, word in words) or None
+        papers.append(paper)
+
+    return {
+        "query": query,
+        "conference": conference,
+        "journal": journal,
+        "year_range": year_range,
+        "proceedings_years": proceedings_years,
+        "papers": papers,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Search for research papers using OpenAlex.")
+    parser.add_argument("query", nargs="?", help="Search terms for the paper topic.")
+    venue = parser.add_mutually_exclusive_group()
+    venue.add_argument("--conference", help="Conference name, acronym, proceedings ID (W), or source ID (S).")
+    venue.add_argument("--journal", help="Full journal name or source ID (S).")
+    parser.add_argument("--years", type=int, help="Number of calendar years to include, counting the current year.")
+    parser.add_argument("--limit", type=int, default=10, help="Maximum number of results (default: 10).")
+    parser.add_argument("--abstract", action="store_true", help="Include paper abstracts.")
+    args = parser.parse_args()
+    query = args.query
+    if query is None and args.conference is None and args.journal is None and args.years is None:
+        query = "Vietnamese sentiment analysis"
+
+    try:
+        result = search_papers(
+            query, conference=args.conference, journal=args.journal, years=args.years,
+            limit=args.limit, include_abstract=args.abstract,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    except LookupError as exc:
+        parser.exit(1, f"{exc}\n")
+    except HTTPError as exc:
+        message = f"OpenAlex returned HTTP {exc.code}."
+        if exc.code in (401, 403, 429):
+            message += " Check OPENALEX_API_KEY and your API limits."
+        parser.exit(1, message + "\n")
+    except (URLError, TimeoutError) as exc:
+        parser.exit(1, f"Could not connect to OpenAlex. {exc}\n")
+
+    if result["proceedings_years"] is not None:
+        years = ", ".join(str(year) for year in result["proceedings_years"])
+        print(f"Năm có proceedings trên OpenAlex cho {result['conference']}: {years}.")
+    papers = result["papers"]
+    scope = f' cho "{result["query"]}"' if result["query"] else ""
+    print(f"Tìm được {len(papers)} kết quả trong lượt này{scope}.")
+    for number, paper in enumerate(papers, start=1):
+        year = paper["year"] or "chưa rõ năm"
+        title = paper["title"] or "Chưa rõ tiêu đề"
+        print(f"\n{number}. {title} ({year})")
+        print(f"   Bài báo: {paper.get('doi') or paper['id']}")
+        if paper["pdf_url"]:
+            print(f"   PDF mở: {paper['pdf_url']}")
+        if args.abstract:
+            print(f"   Tóm tắt: {paper['abstract'] or 'OpenAlex chưa có tóm tắt.'}")
+
+
+if __name__ == "__main__":
+    main()

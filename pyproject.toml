@@ -1,0 +1,22 @@
+[project]
+name = "project2"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "tnisl", email = "memedead123@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "langchain>=1.0,<2",
+    "langchain-google-genai>=4.0,<5",
+    "pydantic>=2,<3",
+    "python-dotenv>=1,<2",
+]
+
+[project.scripts]
+project2 = "project2:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
