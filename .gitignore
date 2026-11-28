@@ -1,3 +1,4 @@
 .env
 *.nix
 draft.md
+AGENTS.md
