@@ -4,5 +4,5 @@ draft.md
 AGENTS.md
 __pycache__/
 *.py[cod]
-parsed_paper/
+parsed_papers/
 
