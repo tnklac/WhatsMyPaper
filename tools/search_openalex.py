@@ -12,6 +12,14 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 
+class SearchArgumentError(ValueError):
+    """The search received invalid filter arguments."""
+
+
+class VenueLookupError(LookupError):
+    """OpenAlex could not resolve the requested conference or journal."""
+
+
 def get_results(endpoint, **params):
     api_key = os.getenv("OPENALEX_API_KEY")
     if api_key:
@@ -65,8 +73,8 @@ def search_papers(
 
     Args:
         query: Topic keywords. Omit to browse by venue or year.
-        conference: Conference name, acronym, proceedings ID (W), or source ID (S).
-        journal: Full journal name or source ID (S). Use at most one venue filter.
+        conference: Conference name or acronym. Use an OpenAlex ID only if it is known.
+        journal: Full journal name or known OpenAlex source ID. Use at most one venue filter.
         years: Number of calendar years to include, counting the current year. Explicit year bounds take precedence.
         start_year: First publication year to include in an explicit year range.
         end_year: Last publication year to include in an explicit year range.
@@ -78,13 +86,16 @@ def search_papers(
         years identified by the conference lookup.
     """
     if query is not None and not query.strip():
-        raise ValueError("Search terms cannot be blank.")
+        raise SearchArgumentError("Search terms cannot be blank.")
     if any(name is not None and not name.strip() for name in (conference, journal)):
-        raise ValueError("The conference or journal name cannot be blank.")
+        raise SearchArgumentError("The conference or journal name cannot be blank.")
     if conference is not None and journal is not None:
-        raise ValueError("Specify either a conference or a journal.")
+        raise SearchArgumentError(
+            "Use only one venue filter. For a conference, keep conference and omit journal. "
+            "For a journal, keep journal and omit conference."
+        )
     if not 1 <= limit <= 100:
-        raise ValueError("The result limit must be between 1 and 100.")
+        raise SearchArgumentError("The result limit must be between 1 and 100.")
     current_year = date.today().year
 
     fields = "id,display_name,publication_year,doi,best_oa_location,primary_location,parent_works"
@@ -100,15 +111,16 @@ def search_papers(
     year_range = None
     if years is not None and start_year is None and end_year is None:
         if not 1 <= years <= current_year:
-            raise ValueError(f"The number of years must be between 1 and {current_year}.")
+            raise SearchArgumentError(f"The number of years must be between 1 and {current_year}.")
         start_year, end_year = current_year - years + 1, current_year
     if start_year is not None or end_year is not None:
         first_year = 1 if start_year is None else start_year
         last_year = current_year if end_year is None else end_year
         if not 1 <= first_year <= last_year <= current_year:
-            raise ValueError(f"The publication year range must be ordered and within 1 and {current_year}.")
+            raise SearchArgumentError(f"The publication year range must be ordered and within 1 and {current_year}.")
         year_range = {"from": first_year, "to": last_year}
-        year_filter = f"publication_year:{first_year}-{last_year}"
+        year_value = str(first_year) if first_year == last_year else f"{first_year}-{last_year}"
+        year_filter = f"publication_year:{year_value}"
         filters.append(year_filter)
 
     proceedings_years = None
@@ -121,9 +133,9 @@ def search_papers(
         else:
             proceedings = conference_proceedings(conference, year_filter)
             if not proceedings:
-                raise LookupError(
+                raise VenueLookupError(
                     f"No proceedings found for '{conference}'. "
-                    "Try the full conference name or an OpenAlex W or S ID."
+                    "Use the conference name or acronym, or a verified OpenAlex ID."
                 )
             proceedings_ids = [work["id"].rsplit("/", 1)[-1] for work in proceedings]
             proceedings_years = sorted({
@@ -140,7 +152,7 @@ def search_papers(
             )
             matches = [source for source in sources if source["display_name"].casefold() == journal.casefold()]
             if len(matches) != 1:
-                raise LookupError(
+                raise VenueLookupError(
                     f"Could not identify journal '{journal}'. Use the full journal name or an OpenAlex S ID."
                 )
             journal_id = matches[0]["id"].rsplit("/", 1)[-1]
