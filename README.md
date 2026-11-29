@@ -1,0 +1,64 @@
+# Paper Search
+
+Find research papers using OpenAlex with topic, venue, and year filters. Optionally, use Docling to convert the selected PDFs to Markdown and JSON.
+
+## Directory structure
+
+```text
+.
+├── main.py                   # Search API and CLI with optional PDF parsing
+├── nodes/
+│   ├── paper_search_node.py  # Validates search input and calls OpenAlex
+│   └── pdf_parse_node.py     # Fetches PDFs and exports parsed content with Docling
+├── tools/
+│   └── search_openalex.py    # Paper search tool with venue and year filters
+├── parsed_papers/            # Created when running with --parse-pdfs
+│   └── run-*/
+│       ├── manifest.json     # PDF sources, parse status, page and table counts
+│       ├── *.md              # Readable parsed content
+│       └── *.json            # Document structure and page locations
+├── src/project2/             # Project's Python package
+├── pyproject.toml            # Dependencies, including the pdf extra for Docling
+├── requirements.txt          # Dependencies for paper search
+└── uv.lock                   # Dependency versions locked by uv
+```
+
+## Quick start
+
+The project uses Python 3.14. You can set the optional `OPENALEX_API_KEY` in a `.env` file at the project root.
+
+```bash
+uv run main.py "LoRA" --conference ACL --start-year 2023 --end-year 2025 --top-k 10
+```
+
+To search for papers and parse their PDFs in the same run, use the following command.
+
+```bash
+uv run --extra pdf main.py \
+  "LoRA" --conference ACL --start-year 2023 --end-year 2025 \
+  --parse-pdfs
+```
+
+## Search API
+
+Start the local API with `uv run uvicorn main:app`. Send a JSON body to `POST /papers/search`, or try it at `http://127.0.0.1:8000/docs`.
+
+```json
+{
+  "query": "LoRA",
+  "venue": {"type": "conference", "name": "ACL"},
+  "start_year": 2023,
+  "end_year": 2025,
+  "hardware": {"device": "T4", "count": 2, "vram_gb_per_device": 16},
+  "top_k": 10
+}
+```
+
+The venue type can be `conference` or `journal`. Both year bounds are inclusive. Hardware details are returned with the results for later experiment assessment. OpenAlex ranks paper matches by relevance when a topic query is provided.
+
+## Quick notes
+
+- `--top-k` defaults to 10. The search may return fewer papers if fewer match.
+- Each parsing run creates a separate directory. Use `--output-dir` to change the output location.
+- Open the Markdown files to read section headings, paragraphs, and tables. Use the JSON files to locate content on the source pages. Figures and charts appear as placeholders in Markdown.
+- The current workflow covers paper search and PDF parsing. Assessing whether experiments can be reproduced is the next step.
