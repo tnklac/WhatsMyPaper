@@ -2,3 +2,7 @@
 *.nix
 draft.md
 AGENTS.md
+__pycache__/
+*.py[cod]
+parsed_paper/
+
