@@ -1,18 +1,63 @@
-"""Command-line entry point for the paper search workflow."""
+"""CLI and HTTP API for the paper search workflow."""
 
 import argparse
 import json
+from pathlib import Path
+from urllib.error import URLError
 
-from nodes.paper_search_node import paper_search_node
+from fastapi import FastAPI, HTTPException
+from pydantic import ValidationError
+
+from nodes.paper_search_node import PaperSearchInput, Venue, paper_search_node
+from tools.search_openalex import SearchArgumentError, VenueLookupError
+
+
+app = FastAPI(title="Paper Search")
+
+
+@app.post("/papers/search")
+def search(request: PaperSearchInput) -> dict:
+    try:
+        return paper_search_node(request)
+    except (SearchArgumentError, VenueLookupError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (URLError, TimeoutError) as exc:
+        raise HTTPException(status_code=502, detail="Could not retrieve results from OpenAlex.") from exc
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Find research papers from a natural-language description.")
-    parser.add_argument("description", help="Describe the papers you want to find.")
+    parser = argparse.ArgumentParser(description="Search OpenAlex with explicit paper filters.")
+    parser.add_argument("query", nargs="?", help="Topic keywords.")
+    venue_filter = parser.add_mutually_exclusive_group()
+    venue_filter.add_argument("--conference", help="Conference name or acronym.")
+    venue_filter.add_argument("--journal", help="Full journal name or OpenAlex source ID.")
+    parser.add_argument("--start-year", type=int, help="First publication year to include.")
+    parser.add_argument("--end-year", type=int, help="Last publication year to include.")
     parser.add_argument("--top-k", type=int, default=10, help="Maximum number of papers to return (default: 10).")
+    parser.add_argument("--parse-pdfs", action="store_true", help="Save Docling outputs for the selected papers.")
+    parser.add_argument("--output-dir", type=Path, default=Path("parsed_papers"), help="Directory for Docling outputs.")
     args = parser.parse_args()
 
-    result = paper_search_node({"description": args.description, "top_k": args.top_k})
+    try:
+        venue = None
+        if args.conference is not None:
+            venue = Venue(type="conference", name=args.conference)
+        elif args.journal is not None:
+            venue = Venue(type="journal", name=args.journal)
+        request = PaperSearchInput(
+            query=args.query, venue=venue, start_year=args.start_year,
+            end_year=args.end_year, top_k=args.top_k,
+        )
+        result = paper_search_node(request)
+    except (ValidationError, SearchArgumentError, VenueLookupError) as exc:
+        parser.error(str(exc))
+    except (URLError, TimeoutError):
+        parser.exit(1, "Could not retrieve results from OpenAlex.\n")
+    if args.parse_pdfs:
+        from nodes.pdf_parse_node import parse_paper_pdfs
+
+        manifest = parse_paper_pdfs(result["papers"], args.output_dir)
+        result = {**result, "pdf_parse_manifest": str(manifest)}
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
