@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 
 from nodes.paper_search_node import PaperSearchInput, Venue, paper_search_node
-from tools.search_openalex import SearchArgumentError, VenueLookupError
+from tools.search_openalex import SearchArgumentError, VenueLookupError, openalex_error_message
 
 
 app = FastAPI(title="Paper Search")
@@ -22,7 +22,7 @@ def search(request: PaperSearchInput) -> dict:
     except (SearchArgumentError, VenueLookupError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (URLError, TimeoutError) as exc:
-        raise HTTPException(status_code=502, detail="Could not retrieve results from OpenAlex.") from exc
+        raise HTTPException(status_code=502, detail=openalex_error_message(exc)) from exc
 
 
 def main():
@@ -35,8 +35,16 @@ def main():
     parser.add_argument("--end-year", type=int, help="Last publication year to include.")
     parser.add_argument("--top-k", type=int, default=10, help="Maximum number of papers to return (default: 10).")
     parser.add_argument("--parse-pdfs", action="store_true", help="Save Docling outputs for the selected papers.")
+    parser.add_argument("--analyze-manifest", type=Path, help="Analyze the papers in an existing Docling manifest.")
     parser.add_argument("--output-dir", type=Path, default=Path("parsed_papers"), help="Directory for Docling outputs.")
     args = parser.parse_args()
+
+    if args.analyze_manifest is not None:
+        from nodes.analysis_node import analyze_manifest
+
+        outputs = analyze_manifest(args.analyze_manifest)
+        print(json.dumps({"analyses": [str(path) for path in outputs]}, indent=2))
+        return
 
     try:
         venue = None
@@ -51,8 +59,8 @@ def main():
         result = paper_search_node(request)
     except (ValidationError, SearchArgumentError, VenueLookupError) as exc:
         parser.error(str(exc))
-    except (URLError, TimeoutError):
-        parser.exit(1, "Could not retrieve results from OpenAlex.\n")
+    except (URLError, TimeoutError) as exc:
+        parser.exit(1, openalex_error_message(exc) + "\n")
     if args.parse_pdfs:
         from nodes.pdf_parse_node import parse_paper_pdfs
 
