@@ -19,6 +19,7 @@ project2 = "project2:main"
 
 [project.optional-dependencies]
 pdf = ["docling>=2.154,<3"]
+analysis = ["docling-core>=2.108,<3", "langchain-google-genai>=4.0,<5"]
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

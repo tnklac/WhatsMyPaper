@@ -7,6 +7,7 @@ import re
 import ssl
 from datetime import date
 from pathlib import Path
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -20,6 +21,30 @@ class VenueLookupError(LookupError):
     """OpenAlex could not resolve the requested conference or journal."""
 
 
+def retry_after_seconds(error: HTTPError) -> int | None:
+    value = error.headers.get("Retry-After", "").strip() if error.headers else ""
+    if value.isascii() and value.isdecimal():
+        return int(value)
+    return None
+
+
+def openalex_error_message(error: URLError | TimeoutError) -> str:
+    if isinstance(error, HTTPError):
+        message = f"OpenAlex returned HTTP {error.code}."
+        if error.code in (401, 403):
+            message += " Check whether OPENALEX_API_KEY is valid and active."
+        elif error.code == 429:
+            message += " The request exceeded an OpenAlex rate limit or quota."
+            retry_after = retry_after_seconds(error)
+            if retry_after is not None:
+                message += f" Retry after {retry_after} seconds."
+        return message
+    reason = error.reason if isinstance(error, URLError) else error
+    if isinstance(reason, TimeoutError):
+        return "The OpenAlex request timed out."
+    return f"Could not connect to OpenAlex. {reason}"
+
+
 def get_results(endpoint, **params):
     api_key = os.getenv("OPENALEX_API_KEY")
     if api_key:
@@ -29,8 +54,18 @@ def get_results(endpoint, **params):
     system_ca = Path("/etc/ssl/certs/ca-certificates.crt")
     if not os.getenv("SSL_CERT_FILE") and system_ca.is_file():
         context.load_verify_locations(cafile=str(system_ca))
-    with urlopen(url, timeout=30, context=context) as response:
-        return json.load(response)["results"]
+    for attempt in range(2):
+        try:
+            with urlopen(url, timeout=30, context=context) as response:
+                return json.load(response)["results"]
+        except HTTPError as exc:
+            if attempt or exc.code != 429:
+                raise
+            delay = retry_after_seconds(exc)
+            if delay is None or delay > 30:
+                raise
+            exc.close()
+            sleep(delay)
 
 
 def conference_proceedings(name, year_filter):
@@ -215,13 +250,8 @@ def main():
         parser.error(str(exc))
     except LookupError as exc:
         parser.exit(1, f"{exc}\n")
-    except HTTPError as exc:
-        message = f"OpenAlex returned HTTP {exc.code}."
-        if exc.code in (401, 403, 429):
-            message += " Check OPENALEX_API_KEY and your API limits."
-        parser.exit(1, message + "\n")
     except (URLError, TimeoutError) as exc:
-        parser.exit(1, f"Could not connect to OpenAlex. {exc}\n")
+        parser.exit(1, openalex_error_message(exc) + "\n")
 
     if result["proceedings_years"] is not None:
         years = ", ".join(str(year) for year in result["proceedings_years"])

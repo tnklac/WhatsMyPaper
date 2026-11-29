@@ -9,6 +9,7 @@ Find research papers using OpenAlex with topic, venue, and year filters. Optiona
 ├── main.py                   # Search API and CLI with optional PDF parsing
 ├── nodes/
 │   ├── paper_search_node.py  # Validates search input and calls OpenAlex
+│   ├── analysis_node.py      # Extracts reproduction evidence from parsed papers
 │   └── pdf_parse_node.py     # Fetches PDFs and exports parsed content with Docling
 ├── tools/
 │   └── search_openalex.py    # Paper search tool with venue and year filters
@@ -56,9 +57,19 @@ Start the local API with `uv run uvicorn main:app`. Send a JSON body to `POST /p
 
 The venue type can be `conference` or `journal`. Both year bounds are inclusive. Hardware details are returned with the results for later experiment assessment. OpenAlex ranks paper matches by relevance when a topic query is provided.
 
+## Analyze parsed papers
+
+Set `GOOGLE_API_KEY` in the project root's `.env` file to enable this step. Use an existing PDF parsing manifest to analyze the papers with Gemini.
+
+```bash
+uv run --extra analysis main.py --analyze-manifest parsed_papers/run-imrdqjlx/manifest.json
+```
+
+Use the manifest path from your own parsing run. Reports are saved in its `analysis/` directory. The CLI assesses each experiment against T4 x2 and CPU by default. Links are extracted from the paper and marked as unverified.
+
 ## Quick notes
 
 - `--top-k` defaults to 10. The search may return fewer papers if fewer match.
 - Each parsing run creates a separate directory. Use `--output-dir` to change the output location.
 - Open the Markdown files to read section headings, paragraphs, and tables. Use the JSON files to locate content on the source pages. Figures and charts appear as placeholders in Markdown.
-- The current workflow covers paper search and PDF parsing. Assessing whether experiments can be reproduced is the next step.
+- The current workflow covers paper search, PDF parsing, and experiment analysis. Reranking papers by reproducibility is the next step.
