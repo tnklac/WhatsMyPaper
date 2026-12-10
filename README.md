@@ -29,24 +29,25 @@ Find research papers using OpenAlex with topic, venue, and year filters. Optiona
 The project uses Python 3.14. You can set the optional `OPENALEX_API_KEY` in a `.env` file at the project root.
 
 ```bash
-uv run main.py "LoRA" --conference ACL --start-year 2023 --end-year 2025 --top-k 10
+uv run main.py --field NLP --topic peft --conference ACL --start-year 2023 --end-year 2025
 ```
 
 To search for papers and parse their PDFs in the same run, use the following command.
 
 ```bash
 uv run --extra pdf main.py \
-  "LoRA" --conference ACL --start-year 2023 --end-year 2025 \
+  --field NLP --topic peft --conference ACL --start-year 2023 --end-year 2025 \
   --parse-pdfs
 ```
 
 ## Search API
 
-Start the local API with `uv run uvicorn main:app`. Send a JSON body to `POST /papers/search`, or try it at `http://127.0.0.1:8000/docs`.
+Start the local API with `uv run uvicorn main:app`. Use `GET /papers/topics` to list task and method choices by field. Send a JSON body to `POST /papers/search`, or try it at `http://127.0.0.1:8000/docs`.
 
 ```json
 {
-  "query": "LoRA",
+  "field": "NLP",
+  "topic": "peft",
   "venue": {"type": "conference", "name": "ACL"},
   "start_year": 2023,
   "end_year": 2025,
@@ -54,7 +55,11 @@ Start the local API with `uv run uvicorn main:app`. Send a JSON body to `POST /p
 }
 ```
 
-The venue type can be `conference` or `journal`. Both year bounds are inclusive. The response includes the fixed reproduction target of two NVIDIA T4 GPUs with 16 GB of VRAM each. OpenAlex ranks paper matches by relevance when a topic query is provided.
+Choose one of `ML`, `CV`, `NLP`, and `mmAI` as the field. The topic can be a listed task or method, or a custom phrase. Year and venue filters are optional. The response includes the fixed reproduction target of two NVIDIA T4 GPUs with 16 GB of VRAM each.
+
+Field and topic searches combine four OpenAlex result lists for the topic, hardware, memory, and compute cost. The search takes turns across the lists in rank order and deduplicates by OpenAlex Work ID. Each returned paper includes `retrieval_ranks` showing its rank in each list that found it. `top_k` caps the combined candidate list before PDF parsing.
+
+For a single OpenAlex keyword search, send `query` on its own or use the positional CLI query.
 
 ## Analyze parsed papers
 

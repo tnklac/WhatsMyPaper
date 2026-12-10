@@ -6,6 +6,7 @@ import os
 import re
 import ssl
 from datetime import date
+from itertools import zip_longest
 from pathlib import Path
 from time import sleep
 from urllib.error import HTTPError, URLError
@@ -96,6 +97,7 @@ def conference_proceedings(name, year_filter):
 def search_papers(
     query: str | None = None,
     *,
+    resource_queries: dict[str, str] | None = None,
     conference: str | None = None,
     journal: str | None = None,
     years: int | None = None,
@@ -108,6 +110,7 @@ def search_papers(
 
     Args:
         query: Topic keywords. Omit to browse by venue or year.
+        resource_queries: Named resource terms to search alongside the topic.
         conference: Conference name or acronym. Use an OpenAlex ID only if it is known.
         journal: Full journal name or known OpenAlex source ID. Use at most one venue filter.
         years: Number of calendar years to include, counting the current year. Explicit year bounds take precedence.
@@ -195,8 +198,27 @@ def search_papers(
     if filters:
         params["filter"] = ",".join(filters)
 
+    works = get_results("works", **params)
+    retrieval_ranks = {}
+    if resource_queries and query is not None:
+        variants = {"topic": works}
+        for name, terms in resource_queries.items():
+            variants[name] = get_results(
+                "works",
+                **{**params, "search": terms, "search.title_abstract_keywords": query},
+            )
+        for name, matches in variants.items():
+            for rank, work in enumerate(matches, start=1):
+                retrieval_ranks.setdefault(work["id"], {})[name] = rank
+        unique_works = {}
+        for rank_group in zip_longest(*variants.values()):
+            for work in rank_group:
+                if work is not None:
+                    unique_works.setdefault(work["id"], work)
+        works = list(unique_works.values())[:limit]
+
     papers = []
-    for work in get_results("works", **params):
+    for work in works:
         location = work.get("best_oa_location") or {}
         source = (work.get("primary_location") or {}).get("source") or {}
         parents = work.get("parent_works") or []
@@ -215,6 +237,8 @@ def search_papers(
             index = work.get("abstract_inverted_index") or {}
             words = sorted((pos, word) for word, positions in index.items() for pos in positions)
             paper["abstract"] = " ".join(word for _, word in words) or None
+        if work["id"] in retrieval_ranks:
+            paper["retrieval_ranks"] = retrieval_ranks[work["id"]]
         papers.append(paper)
 
     return {

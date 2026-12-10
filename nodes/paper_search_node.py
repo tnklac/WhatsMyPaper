@@ -1,10 +1,11 @@
 """Search OpenAlex with user-supplied filters."""
 
+import json
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from tools.search_openalex import search_papers
 
@@ -23,15 +24,74 @@ class Hardware(BaseModel):
 
 TARGET_HARDWARE = Hardware(device="NVIDIA T4", count=2, vram_gb_per_device=16)
 
+ResearchField = Literal["ML", "CV", "NLP", "mmAI"]
+
+TOPIC_QUERIES: dict[ResearchField, dict[str, str]] = {
+    "ML": {
+        "classification": '"classification" AND "machine learning"',
+        "regression": '"regression" AND "machine learning"',
+        "clustering": '"clustering"',
+        "dimensionality reduction": '"dimensionality reduction"',
+    },
+    "CV": {
+        "classification": '"image classification"',
+        "object detection": '"object detection"',
+        "segmentation": '"image segmentation" OR "semantic segmentation" OR "instance segmentation"',
+        "image generation": '"image generation"',
+    },
+    "NLP": {
+        "classification": '"text classification"',
+        "sentiment analysis": '"sentiment analysis"',
+        "named entity recognition": '"named entity recognition"',
+        "rag": '"retrieval-augmented generation" OR "retrieval augmented generation"',
+        "llm fine-tuning": '("language model" OR "language models" OR "LLM") AND ("fine-tuning" OR "instruction tuning")',
+        "peft": '"parameter-efficient fine-tuning" OR "PEFT" OR "LoRA" OR "QLoRA"',
+    },
+    "mmAI": {
+        "visual question answering": '"visual question answering"',
+        "image captioning": '"image captioning"',
+        "image-text retrieval": '"image-text retrieval" OR "cross-modal retrieval"',
+        "vision-language models": '"vision-language model" OR "vision-language models"',
+        "text-to-image generation": '"text-to-image generation" OR "text-guided image generation"',
+    },
+}
+
+FIELD_QUERIES: dict[ResearchField, str] = {
+    "ML": '"machine learning" OR "statistical learning"',
+    "CV": '"computer vision" OR "image" OR "video" OR "visual"',
+    "NLP": '"natural language processing" OR "text" OR "language model"',
+    "mmAI": '"multimodal" OR "cross-modal" OR "vision-language"',
+}
+
+RESOURCE_QUERIES = {
+    "hardware": '"Tesla T4" OR "NVIDIA T4" OR "single GPU" OR "two GPUs" OR "A100"',
+    "memory": '"peak memory" OR "GPU memory" OR "VRAM" OR "memory footprint"',
+    "compute": '"GPU-hours" OR "GPU hours" OR "training time" OR "wall-clock time" OR "compute budget"',
+}
+
 
 class PaperSearchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: str | None = None
+    field: ResearchField | None = None
+    topic: str | None = Field(default=None, max_length=200)
     venue: Venue | None = None
     start_year: int | None = Field(default=None, ge=1)
     end_year: int | None = Field(default=None, ge=1)
     top_k: int = Field(default=10, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def validate_topic_selection(self):
+        if (self.field is None) != (self.topic is None):
+            raise ValueError("Choose both a field and a task or method.")
+        if self.topic is not None:
+            self.topic = self.topic.strip()
+            if not self.topic:
+                raise ValueError("The task or method cannot be blank.")
+            if self.query is not None:
+                raise ValueError("Use either a field and topic or a keyword query.")
+        return self
 
 
 class Paper(TypedDict):
@@ -48,13 +108,22 @@ def paper_search_node(request: PaperSearchInput) -> dict:
     """Return OpenAlex results with the fixed reproduction hardware."""
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
     venue = request.venue
+    query = request.query
+    if request.field is not None and request.topic is not None:
+        query = TOPIC_QUERIES[request.field].get(request.topic.casefold())
+        if query is None:
+            phrase = json.dumps(request.topic, ensure_ascii=False)
+            query = f"{phrase} AND ({FIELD_QUERIES[request.field]})"
     result = search_papers(
-        query=request.query,
+        query=query,
+        resource_queries=RESOURCE_QUERIES if request.field is not None else None,
         conference=venue.name if venue and venue.type == "conference" else None,
         journal=venue.name if venue and venue.type == "journal" else None,
         start_year=request.start_year,
         end_year=request.end_year,
         limit=request.top_k,
     )
+    if request.field is not None:
+        result.update(field=request.field, topic=request.topic)
     result["hardware"] = TARGET_HARDWARE.model_dump(exclude_none=True)
     return result

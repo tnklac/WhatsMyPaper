@@ -8,11 +8,16 @@ from urllib.error import URLError
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 
-from nodes.paper_search_node import PaperSearchInput, Venue, paper_search_node
+from nodes.paper_search_node import TOPIC_QUERIES, PaperSearchInput, Venue, paper_search_node
 from tools.search_openalex import SearchArgumentError, VenueLookupError, openalex_error_message
 
 
 app = FastAPI(title="Paper Search")
+
+
+@app.get("/papers/topics")
+def list_topics() -> dict[str, list[str]]:
+    return {field: list(topics) for field, topics in TOPIC_QUERIES.items()}
 
 
 @app.post("/papers/search")
@@ -28,6 +33,8 @@ def search(request: PaperSearchInput) -> dict:
 def main():
     parser = argparse.ArgumentParser(description="Search OpenAlex with explicit paper filters.")
     parser.add_argument("query", nargs="?", help="Topic keywords.")
+    parser.add_argument("--field", choices=TOPIC_QUERIES, help="Research field.")
+    parser.add_argument("--topic", help="Task or method to search within the selected field.")
     venue_filter = parser.add_mutually_exclusive_group()
     venue_filter.add_argument("--conference", help="Conference name or acronym.")
     venue_filter.add_argument("--journal", help="Full journal name or OpenAlex source ID.")
@@ -56,7 +63,7 @@ def main():
         elif args.journal is not None:
             venue = Venue(type="journal", name=args.journal)
         request = PaperSearchInput(
-            query=args.query, venue=venue, start_year=args.start_year,
+            query=args.query, field=args.field, topic=args.topic, venue=venue, start_year=args.start_year,
             end_year=args.end_year, top_k=args.top_k,
         )
         result = paper_search_node(request)
