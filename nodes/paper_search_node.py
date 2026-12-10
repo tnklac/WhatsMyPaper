@@ -21,6 +21,9 @@ class Hardware(BaseModel):
     ram_gb: float | None = Field(default=None, gt=0)
 
 
+TARGET_HARDWARE = Hardware(device="NVIDIA T4", count=2, vram_gb_per_device=16)
+
+
 class PaperSearchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -28,7 +31,6 @@ class PaperSearchInput(BaseModel):
     venue: Venue | None = None
     start_year: int | None = Field(default=None, ge=1)
     end_year: int | None = Field(default=None, ge=1)
-    hardware: Hardware | None = None
     top_k: int = Field(default=10, ge=1, le=100)
 
 
@@ -43,7 +45,7 @@ class Paper(TypedDict):
 
 
 def paper_search_node(request: PaperSearchInput) -> dict:
-    """Return OpenAlex results and carry hardware details into the next stage."""
+    """Return OpenAlex results with the fixed reproduction hardware."""
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
     venue = request.venue
     result = search_papers(
@@ -54,6 +56,5 @@ def paper_search_node(request: PaperSearchInput) -> dict:
         end_year=request.end_year,
         limit=request.top_k,
     )
-    if request.hardware is not None:
-        result["hardware"] = request.hardware.model_dump(exclude_none=True)
+    result["hardware"] = TARGET_HARDWARE.model_dump(exclude_none=True)
     return result

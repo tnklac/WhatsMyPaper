@@ -40,9 +40,12 @@ def main():
     args = parser.parse_args()
 
     if args.analyze_manifest is not None:
-        from nodes.analysis_node import analyze_manifest
+        from nodes.analysis_node import GeminiUnavailableError, analyze_manifest
 
-        outputs = analyze_manifest(args.analyze_manifest)
+        try:
+            outputs = analyze_manifest(args.analyze_manifest)
+        except GeminiUnavailableError as exc:
+            parser.exit(1, f"{exc}\n")
         print(json.dumps({"analyses": [str(path) for path in outputs]}, indent=2))
         return
 

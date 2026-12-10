@@ -50,12 +50,11 @@ Start the local API with `uv run uvicorn main:app`. Send a JSON body to `POST /p
   "venue": {"type": "conference", "name": "ACL"},
   "start_year": 2023,
   "end_year": 2025,
-  "hardware": {"device": "T4", "count": 2, "vram_gb_per_device": 16},
   "top_k": 10
 }
 ```
 
-The venue type can be `conference` or `journal`. Both year bounds are inclusive. Hardware details are returned with the results for later experiment assessment. OpenAlex ranks paper matches by relevance when a topic query is provided.
+The venue type can be `conference` or `journal`. Both year bounds are inclusive. The response includes the fixed reproduction target of two NVIDIA T4 GPUs with 16 GB of VRAM each. OpenAlex ranks paper matches by relevance when a topic query is provided.
 
 ## Analyze parsed papers
 
@@ -65,7 +64,7 @@ Set `GOOGLE_API_KEY` in the project root's `.env` file to enable this step. Use 
 uv run --extra analysis main.py --analyze-manifest parsed_papers/run-imrdqjlx/manifest.json
 ```
 
-Use the manifest path from your own parsing run. Reports are saved in its `analysis/` directory. The CLI assesses each experiment against T4 x2 and CPU by default. Links are extracted from the paper and marked as unverified.
+Use the manifest path from your own parsing run. Reports are saved in its `analysis/` directory. The CLI assesses each experiment against the fixed target of two NVIDIA T4 GPUs with 16 GB of VRAM each. Links are extracted from the paper and marked as unverified.
 
 ## Quick notes
 
