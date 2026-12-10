@@ -59,7 +59,12 @@ TOPIC_QUERIES: dict[ResearchField, dict[str, str]] = {
 FIELD_QUERIES: dict[ResearchField, str] = {
     "ML": '"machine learning" OR "statistical learning"',
     "CV": '"computer vision" OR "image" OR "video" OR "visual"',
-    "NLP": '"natural language processing" OR "text" OR "language model"',
+    "NLP": (
+        '"natural language processing" OR "natural language understanding" OR "natural language generation" '
+        'OR "language model" OR "language models" OR "text classification" OR "sentiment analysis" '
+        'OR "sentiment classification" OR "named entity recognition" OR "machine translation" '
+        'OR "text summarization" OR "GLUE benchmark"'
+    ),
     "mmAI": '"multimodal" OR "cross-modal" OR "vision-language"',
 }
 
@@ -109,13 +114,15 @@ def paper_search_node(request: PaperSearchInput) -> dict:
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
     venue = request.venue
     query = request.query
+    field_query = None
     if request.field is not None and request.topic is not None:
+        field_query = FIELD_QUERIES[request.field]
         query = TOPIC_QUERIES[request.field].get(request.topic.casefold())
         if query is None:
-            phrase = json.dumps(request.topic, ensure_ascii=False)
-            query = f"{phrase} AND ({FIELD_QUERIES[request.field]})"
+            query = json.dumps(request.topic, ensure_ascii=False)
     result = search_papers(
         query=query,
+        field_query=field_query,
         resource_queries=RESOURCE_QUERIES if request.field is not None else None,
         conference=venue.name if venue and venue.type == "conference" else None,
         journal=venue.name if venue and venue.type == "journal" else None,

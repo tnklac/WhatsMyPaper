@@ -97,6 +97,7 @@ def conference_proceedings(name, year_filter):
 def search_papers(
     query: str | None = None,
     *,
+    field_query: str | None = None,
     resource_queries: dict[str, str] | None = None,
     conference: str | None = None,
     journal: str | None = None,
@@ -110,6 +111,7 @@ def search_papers(
 
     Args:
         query: Topic keywords. Omit to browse by venue or year.
+        field_query: Research field terms to require in titles, abstracts, or keywords.
         resource_queries: Named resource terms to search alongside the topic.
         conference: Conference name or acronym. Use an OpenAlex ID only if it is known.
         journal: Full journal name or known OpenAlex source ID. Use at most one venue filter.
@@ -143,6 +145,8 @@ def search_papers(
     if query is not None:
         query = query.strip()
         params["search"] = query
+    if field_query is not None:
+        params["search.title_abstract_keywords"] = field_query
 
     filters = []
     year_filter = None
@@ -205,7 +209,7 @@ def search_papers(
         for name, terms in resource_queries.items():
             variants[name] = get_results(
                 "works",
-                **{**params, "search": terms, "search.title_abstract_keywords": query},
+                **{**params, "search": f"({query}) AND ({terms})"},
             )
         for name, matches in variants.items():
             for rank, work in enumerate(matches, start=1):

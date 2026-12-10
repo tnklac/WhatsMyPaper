@@ -27,10 +27,11 @@ def pdf_sources(paper: "Paper") -> list[str]:
     return urls
 
 
-def parse_paper_pdfs(papers: list["Paper"], output_dir: Path) -> Path:
+def parse_paper_pdfs(papers: list["Paper"], output_dir: Path, *, run_label: str = "run") -> Path:
     """Save Markdown and structured JSON for each available full text."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=output_dir))
+    slug = re.sub(r"[\W_]+", "-", run_label.lower()).strip("-")[:48].rstrip("-")
+    run_dir = Path(tempfile.mkdtemp(prefix=f"{slug or 'run'}-", dir=output_dir))
     options = PdfPipelineOptions(do_ocr=False, do_table_structure=True)
     converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
     entries = []

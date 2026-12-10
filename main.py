@@ -74,7 +74,10 @@ def main():
     if args.parse_pdfs:
         from nodes.pdf_parse_node import parse_paper_pdfs
 
-        manifest = parse_paper_pdfs(result["papers"], args.output_dir)
+        run_label = request.query or (venue.name if venue else "run")
+        if request.field is not None and request.topic is not None:
+            run_label = f"{request.field}-{request.topic}"
+        manifest = parse_paper_pdfs(result["papers"], args.output_dir, run_label=run_label)
         result = {**result, "pdf_parse_manifest": str(manifest)}
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

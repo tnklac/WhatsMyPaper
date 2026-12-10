@@ -14,7 +14,7 @@ Find research papers using OpenAlex with topic, venue, and year filters. Optiona
 ├── tools/
 │   └── search_openalex.py    # Paper search tool with venue and year filters
 ├── parsed_papers/            # Created when running with --parse-pdfs
-│   └── run-*/
+│   └── nlp-peft-*/           # Example search run
 │       ├── manifest.json     # PDF sources, parse status, page and table counts
 │       ├── *.md              # Readable parsed content
 │       └── *.json            # Document structure and page locations
@@ -57,7 +57,7 @@ Start the local API with `uv run uvicorn main:app`. Use `GET /papers/topics` to 
 
 Choose one of `ML`, `CV`, `NLP`, and `mmAI` as the field. The topic can be a listed task or method, or a custom phrase. Year and venue filters are optional. The response includes the fixed reproduction target of two NVIDIA T4 GPUs with 16 GB of VRAM each.
 
-Field and topic searches combine four OpenAlex result lists for the topic, hardware, memory, and compute cost. The search takes turns across the lists in rank order and deduplicates by OpenAlex Work ID. Each returned paper includes `retrieval_ranks` showing its rank in each list that found it. `top_k` caps the combined candidate list before PDF parsing.
+Field and topic searches require a match for the selected field in the OpenAlex title, abstract, or keywords and a match for the topic in its broader search index. The three additional queries also require a hardware, memory, or compute cost term. The search takes turns across all four lists in rank order and deduplicates by OpenAlex Work ID. Each returned paper includes `retrieval_ranks` showing its rank in each list that found it. `top_k` caps the combined candidate list before PDF parsing.
 
 For a single OpenAlex keyword search, send `query` on its own or use the positional CLI query.
 
@@ -74,6 +74,6 @@ Use the manifest path from your own parsing run. Reports are saved in its `analy
 ## Quick notes
 
 - `--top-k` defaults to 10. The search may return fewer papers if fewer match.
-- Each parsing run creates a separate directory. Use `--output-dir` to change the output location.
+- Each parsing run creates a separate directory named after the field and topic, keyword query, or venue, with a unique suffix. For example, `--field NLP --topic peft` creates `parsed_papers/nlp-peft-*/`. Use `--output-dir` to change the output location.
 - Open the Markdown files to read section headings, paragraphs, and tables. Use the JSON files to locate content on the source pages. Figures and charts appear as placeholders in Markdown.
 - The current workflow covers paper search, PDF parsing, and experiment analysis. Reranking papers by reproducibility is the next step.
