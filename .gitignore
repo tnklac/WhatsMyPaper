@@ -5,4 +5,5 @@ AGENTS.md
 __pycache__/
 *.py[cod]
 parsed_papers/
+handoff.md
 
