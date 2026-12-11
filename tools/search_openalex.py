@@ -94,6 +94,31 @@ def conference_proceedings(name, year_filter):
     ]
 
 
+REVIEW_TITLE = re.compile(
+    r"\b(?:a|an)\s+(?:(?:systematic|comprehensive|critical|scoping|narrative)\s+)?"
+    r"(?:literature\s+)?(?:survey|review)\b(?:\s+(?:of|on|from|about|for)\b|\s*(?:[:—–-]|$))"
+    r"|\b(?:systematic(?:\s+literature)?|scoping|narrative)\s+review\b",
+    re.IGNORECASE,
+)
+
+
+def research_results(limit, **params):
+    """Return eligible works with their original ranks within the query."""
+    page_size = min(limit * 2, 100)
+    works = []
+    for page in range(1, 10_000 // page_size + 1):
+        matches = get_results("works", per_page=page_size, page=page, **params)
+        for rank, work in enumerate(matches, start=(page - 1) * page_size + 1):
+            if work.get("type") == "review" or REVIEW_TITLE.search(work.get("display_name") or ""):
+                continue
+            works.append((rank, work))
+            if len(works) == limit:
+                return works
+        if len(matches) < page_size:
+            break
+    return works
+
+
 def search_papers(
     query: str | None = None,
     *,
@@ -138,10 +163,10 @@ def search_papers(
         raise SearchArgumentError("The result limit must be between 1 and 100.")
     current_year = date.today().year
 
-    fields = "id,display_name,publication_year,doi,best_oa_location,primary_location,parent_works"
+    fields = "id,display_name,type,publication_year,doi,best_oa_location,primary_location,parent_works"
     if include_abstract:
         fields += ",abstract_inverted_index"
-    params = {"per_page": limit, "select": fields}
+    params = {"select": fields}
     if query is not None:
         query = query.strip()
         params["search"] = query
@@ -202,22 +227,24 @@ def search_papers(
     if filters:
         params["filter"] = ",".join(filters)
 
-    works = get_results("works", **params)
+    matches = research_results(limit, **params)
+    works = [work for _, work in matches]
     retrieval_ranks = {}
     if resource_queries and query is not None:
-        variants = {"topic": works}
+        variants = {"topic": matches}
         for name, terms in resource_queries.items():
-            variants[name] = get_results(
-                "works",
+            variants[name] = research_results(
+                limit,
                 **{**params, "search": f"({query}) AND ({terms})"},
             )
         for name, matches in variants.items():
-            for rank, work in enumerate(matches, start=1):
+            for rank, work in matches:
                 retrieval_ranks.setdefault(work["id"], {})[name] = rank
         unique_works = {}
         for rank_group in zip_longest(*variants.values()):
-            for work in rank_group:
-                if work is not None:
+            for match in rank_group:
+                if match is not None:
+                    _, work = match
                     unique_works.setdefault(work["id"], work)
         works = list(unique_works.values())[:limit]
 

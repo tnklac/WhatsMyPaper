@@ -61,6 +61,8 @@ Field and topic searches require a match for the selected field in the OpenAlex 
 
 For a single OpenAlex keyword search, send `query` on its own or use the positional CLI query.
 
+Search skips works marked as `review` by OpenAlex and titles that explicitly introduce a survey or review, such as `A Survey on …` or `A Review from …`. It takes the next eligible candidates and reads further OpenAlex pages when needed to fill `top_k`.
+
 ## Analyze parsed papers
 
 Set `GOOGLE_API_KEY` in the project root's `.env` file to enable this step. Use an existing PDF parsing manifest to analyze the papers with Gemini.
