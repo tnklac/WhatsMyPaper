@@ -112,7 +112,7 @@ def search_papers(
     Args:
         query: Topic keywords. Omit to browse by venue or year.
         field_query: Research field terms to require in titles, abstracts, or keywords.
-        resource_queries: Named resource terms to search alongside the topic.
+        resource_queries: Named resource or experiment terms to search alongside the topic.
         conference: Conference name or acronym. Use an OpenAlex ID only if it is known.
         journal: Full journal name or known OpenAlex source ID. Use at most one venue filter.
         years: Number of calendar years to include, counting the current year. Explicit year bounds take precedence.

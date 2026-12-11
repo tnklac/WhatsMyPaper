@@ -57,7 +57,7 @@ Start the local API with `uv run uvicorn main:app`. Use `GET /papers/topics` to 
 
 Choose one of `ML`, `CV`, `NLP`, and `mmAI` as the field. The topic can be a listed task or method, or a custom phrase. Year and venue filters are optional. The response includes the fixed reproduction target of two NVIDIA T4 GPUs with 16 GB of VRAM each.
 
-Field and topic searches require a match for the selected field in the OpenAlex title, abstract, or keywords and a match for the topic in its broader search index. The three additional queries also require a hardware, memory, or compute cost term. The search takes turns across all four lists in rank order and deduplicates by OpenAlex Work ID. Each returned paper includes `retrieval_ranks` showing its rank in each list that found it. `top_k` caps the combined candidate list before PDF parsing.
+Field and topic searches require a match for the selected field in the OpenAlex title, abstract, or keywords and a match for the topic in its broader search index. Four additional queries look for hardware, memory, compute cost, or experimental details such as `"experimental setup"` and `"batch size"`. The search takes turns across all five lists in rank order and deduplicates by OpenAlex Work ID. Each returned paper includes `retrieval_ranks` showing its rank in each list that found it. An `experiments` rank records a keyword match. Verifying original experiments requires checking the paper. `top_k` caps the combined candidate list before PDF parsing.
 
 For a single OpenAlex keyword search, send `query` on its own or use the positional CLI query.
 

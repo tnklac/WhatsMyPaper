@@ -72,6 +72,10 @@ RESOURCE_QUERIES = {
     "hardware": '"Tesla T4" OR "NVIDIA T4" OR "single GPU" OR "two GPUs" OR "A100"',
     "memory": '"peak memory" OR "GPU memory" OR "VRAM" OR "memory footprint"',
     "compute": '"GPU-hours" OR "GPU hours" OR "training time" OR "wall-clock time" OR "compute budget"',
+    "experiments": (
+        '"experimental setup" OR "implementation details" OR "we fine-tune" '
+        'OR "training configuration" OR "batch size"'
+    ),
 }
 
 
