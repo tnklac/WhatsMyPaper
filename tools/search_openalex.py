@@ -47,6 +47,10 @@ def openalex_error_message(error: URLError | TimeoutError) -> str:
 
 
 def get_results(endpoint, **params):
+    return get_openalex_json(endpoint, **params)["results"]
+
+
+def get_openalex_json(endpoint, **params):
     api_key = os.getenv("OPENALEX_API_KEY")
     if api_key:
         params["api_key"] = api_key
@@ -58,7 +62,7 @@ def get_results(endpoint, **params):
     for attempt in range(2):
         try:
             with urlopen(url, timeout=30, context=context) as response:
-                return json.load(response)["results"]
+                return json.load(response)
         except HTTPError as exc:
             if attempt or exc.code != 429:
                 raise
@@ -263,6 +267,7 @@ def search_papers(
             "year": work.get("publication_year"),
             "doi": work.get("doi"),
             "pdf_url": location.get("pdf_url"),
+            "landing_page_url": location.get("landing_page_url") or (work.get("primary_location") or {}).get("landing_page_url"),
         }
         if include_abstract:
             index = work.get("abstract_inverted_index") or {}

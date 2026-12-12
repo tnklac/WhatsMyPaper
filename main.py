@@ -4,8 +4,9 @@ import argparse
 import json
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException
 from pydantic import ValidationError
 
 from nodes.paper_search_node import TOPIC_QUERIES, PaperSearchInput, Venue, paper_search_node
@@ -13,6 +14,7 @@ from tools.search_openalex import SearchArgumentError, VenueLookupError, openale
 
 
 app = FastAPI(title="Paper Search")
+PDF_RUNS_DIR = Path("parsed_papers")
 
 
 @app.get("/papers/topics")
@@ -30,6 +32,44 @@ def search(request: PaperSearchInput) -> dict:
         raise HTTPException(status_code=502, detail=openalex_error_message(exc)) from exc
 
 
+def run_manifest(run_id: str) -> Path:
+    root = PDF_RUNS_DIR.resolve()
+    run = (root / run_id).resolve()
+    manifest = run / "manifest.json"
+    if run.parent != root or run.name != run_id or manifest.is_symlink() or not manifest.is_file():
+        raise HTTPException(status_code=404, detail="PDF parsing run not found.")
+    return manifest
+
+
+@app.get("/papers/runs/{run_id}")
+def get_paper_run(run_id: str) -> dict:
+    entries = json.loads(run_manifest(run_id).read_text(encoding="utf-8"))
+    for entry in entries:
+        if "pdf_links" not in entry:
+            urls = [entry.get("pdf_url"), *(error.get("url") for error in entry.get("errors", []))]
+            entry["pdf_links"] = list(dict.fromkeys(
+                url for url in urls if url and urlsplit(url).scheme in ("http", "https")
+                and urlsplit(url).hostname not in ("api.openalex.org", "api.crossref.org")
+            ))
+        entry.setdefault("landing_page_url", entry["id"])
+    return {"run_id": run_id, "papers": entries}
+
+
+@app.post("/papers/runs/{run_id}/{paper_id}/pdf")
+def upload_pdf(run_id: str, paper_id: str, pdf: bytes = Body(media_type="application/pdf")) -> dict:
+    manifest = run_manifest(run_id)
+    from nodes.pdf_parse_node import upload_paper_pdf
+
+    try:
+        return upload_paper_pdf(manifest, paper_id, pdf)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description="Search OpenAlex with explicit paper filters.")
     parser.add_argument("query", nargs="?", help="Topic keywords.")
@@ -43,7 +83,7 @@ def main():
     parser.add_argument("--top-k", type=int, default=10, help="Maximum number of papers to return (default: 10).")
     parser.add_argument("--parse-pdfs", action="store_true", help="Save Docling outputs for the selected papers.")
     parser.add_argument("--analyze-manifest", type=Path, help="Analyze the papers in an existing Docling manifest.")
-    parser.add_argument("--output-dir", type=Path, default=Path("parsed_papers"), help="Directory for Docling outputs.")
+    parser.add_argument("--output-dir", type=Path, default=PDF_RUNS_DIR, help="Directory for Docling outputs.")
     args = parser.parse_args()
 
     if args.analyze_manifest is not None:

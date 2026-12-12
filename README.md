@@ -63,6 +63,18 @@ For a single OpenAlex keyword search, send `query` on its own or use the positio
 
 Search skips works marked as `review` by OpenAlex and titles that explicitly introduce a survey or review, such as `A Survey on …` or `A Review from …`. It takes the next eligible candidates and reads further OpenAlex pages when needed to fill `top_k`.
 
+## Supply a PDF manually
+
+Start the API with `uv run --extra pdf uvicorn main:app` on Linux. For a run saved under `parsed_papers/`, use `GET /papers/runs/{run_id}` to get each paper's status, `pdf_links`, and `landing_page_url`. The run ID is the name of the directory containing `manifest.json`. Open a link for an unresolved paper and download the PDF.
+
+Send the downloaded file as the request body for the matching OpenAlex Work ID. The API runs Docling and updates that entry in the existing manifest.
+
+```bash
+curl --fail-with-body -X POST \
+  -H 'Content-Type: application/pdf' --data-binary @paper.pdf \
+  'http://127.0.0.1:8000/papers/runs/<run_id>/W123456789/pdf'
+```
+
 ## Analyze parsed papers
 
 Set `GOOGLE_API_KEY` in the project root's `.env` file to enable this step. Use an existing PDF parsing manifest to analyze the papers with Gemini.
@@ -77,5 +89,6 @@ Use the manifest path from your own parsing run. Reports are saved in its `analy
 
 - `--top-k` defaults to 10. The search may return fewer papers if fewer match.
 - Each parsing run creates a separate directory named after the field and topic, keyword query, or venue, with a unique suffix. For example, `--field NLP --topic peft` creates `parsed_papers/nlp-peft-*/`. Use `--output-dir` to change the output location.
+- If the initial PDF URLs are missing or fail, the parser looks up the exact DOI in OpenAlex and Crossref and tries the PDF links they list. The manifest records failed attempts and the source that worked.
 - Open the Markdown files to read section headings, paragraphs, and tables. Use the JSON files to locate content on the source pages. Figures and charts appear as placeholders in Markdown.
 - The current workflow covers paper search, PDF parsing, and experiment analysis. Reranking papers by reproducibility is the next step.

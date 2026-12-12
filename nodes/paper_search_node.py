@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -107,6 +107,7 @@ class Paper(TypedDict):
     id: str
     doi: str | None
     pdf_url: str | None
+    landing_page_url: NotRequired[str | None]
     title: str | None
     venue: str | None
     year: int | None
