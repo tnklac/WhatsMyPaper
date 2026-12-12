@@ -132,7 +132,8 @@ class PaperBlock:
 RESOURCE_SIGNAL = re.compile(
     r"\b(?:GPUs?|A[16]00s?|H100s?|T4s?|V100s?|L20s?|RTX|TPUs?|VRAM|FLOPs)\b|"
     r"GPU[- ]hours?|wall[- ]clock|(?:peak|average) (?:GPU )?memory|"
-    r"\b(?:runtime|latency|training time|compute time)\b|"
+    r"\b(?:runtime|latency|(?:initialization|training|inference|compute) time)\b|"
+    r"\btime\s*\(\s*(?:ms|s|sec(?:onds?)?|min(?:utes?)?|h|hrs?|hours?|days?)\s*\)|"
     r"\d\s*(?:GB|GiB|seconds?|minutes?|hours?|days?)\b", re.IGNORECASE,
 )
 RELATED_WORK = re.compile(
@@ -170,7 +171,7 @@ def paper_blocks(document: DoclingDocument) -> list[PaperBlock]:
     return blocks
 
 
-def paper_context(blocks: list[PaperBlock], max_chars: int = 100_000) -> tuple[str, bool]:
+def paper_context(blocks: list[PaperBlock], max_chars: int = 200_000) -> tuple[str, bool]:
     remaining = max_chars
     selected = {}
     for index, block in sorted(enumerate(blocks), key=lambda entry: not entry[1].priority):
@@ -226,7 +227,9 @@ def extract_resources(model, batches: list[list[PaperBlock]], experiments: list[
              "reported by another paper in the introduction or related work. "
              "Keep baseline, proposed method, initialization, time-to-checkpoint, and complete training "
              "separate. For separate timing columns, record each timing separately without inferring whether "
-             "one includes the other. Do not assign the host GPU count to individual runs without evidence. "
+             "one includes the other. Use the units in table headers and preserve the method and rank or "
+             "iteration setting that identifies each initialization timing. "
+             "Do not assign the host GPU count to individual runs without evidence. "
              "Use peak_vram_gb_per_device for per-device peak memory and peak_vram_gb for peak GPU "
              "memory whose per-device basis is unspecified. Keep average memory in setup with its "
              "stated meaning. Use null for unknown values. "
