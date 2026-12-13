@@ -85,6 +85,16 @@ uv run --extra analysis main.py --analyze-manifest parsed_papers/run-imrdqjlx/ma
 
 Use the manifest path from your own parsing run. Reports are saved in its `analysis/` directory. The CLI assesses each experiment against the fixed target of two NVIDIA T4 GPUs with 16 GB of VRAM each. Links are extracted from the paper and marked as unverified.
 
+Use saved reports with contribution links to shortlist reproduction experiments without calling Gemini.
+
+```bash
+uv run main.py --plan-analysis path/to/analysis/report.json
+```
+
+Analysis extracts structured reproduction proposals in the same Gemini call as contributions and experiment links. Each proposal includes the claim being tested, the model, dataset, metric, comparison runs, reported settings, proposed changes, and missing information.
+
+The planning JSON includes proposals from the saved report alongside linked candidates and a suggested review order. Reports created before proposal extraction can still be shortlisted. Review each link's evidence scope when deciding which runs are sufficient.
+
 ## Quick notes
 
 - `--top-k` defaults to 10. The search may return fewer papers if fewer match.

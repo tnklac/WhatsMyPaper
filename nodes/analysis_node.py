@@ -104,8 +104,79 @@ class Experiment(BaseModel):
     missing_information: list[str]
 
 
+class ContributionEvidence(BaseModel):
+    kind: Literal["table", "figure", "ablation", "theorem", "proof", "other"]
+    source: str
+    scope: str
+    experiment_numbers: list[int]
+
+
+class ProposalSetting(BaseModel):
+    name: str
+    value: str | None
+    provenance: Literal["reported", "proposed", "unknown"]
+    source: str | None
+
+
+class ProposalRun(BaseModel):
+    role: Literal["method", "baseline", "ablation", "evaluation"]
+    method: str
+    settings: list[ProposalSetting]
+
+
+class ReproductionProposal(BaseModel):
+    experiment_number: int
+    scope: Literal["original", "reduced"]
+    claim_tested: str
+    model: str | None
+    dataset: str | None
+    metric: str | None
+    shared_settings: list[ProposalSetting]
+    runs: list[ProposalRun] = Field(min_length=1)
+    sources: list[str] = Field(min_length=1)
+    changes: list[str]
+    missing_information: list[str]
+
+
+class Contribution(BaseModel):
+    claim: str
+    sources: list[str] = Field(min_length=1)
+    evidence: list[ContributionEvidence]
+    proposals: list[ReproductionProposal]
+
+
 class PaperAnalysis(BaseModel):
     experiments: list[Experiment]
+    contributions: list[Contribution]
+
+    def report(self) -> dict:
+        result = self.model_dump(mode="json")
+        experiment_ids = {
+            number: f"experiment-{number}" for number in range(1, len(self.experiments) + 1)
+        }
+        for experiment, experiment_id in zip(result["experiments"], experiment_ids.values()):
+            experiment["id"] = experiment_id
+        for number, contribution in enumerate(result["contributions"], 1):
+            contribution["id"] = f"contribution-{number}"
+            for evidence in contribution["evidence"]:
+                positions = dict.fromkeys(evidence.pop("experiment_numbers"))
+                evidence["experiment_ids"] = [
+                    experiment_ids[position] for position in positions if position in experiment_ids
+                ]
+            contribution["experiment_ids"] = list(dict.fromkeys(
+                experiment_id for evidence in contribution["evidence"]
+                for experiment_id in evidence["experiment_ids"]
+            ))
+            linked_ids = set(contribution["experiment_ids"])
+            proposals = []
+            for proposal in contribution["proposals"]:
+                experiment_id = experiment_ids.get(proposal.pop("experiment_number"))
+                if experiment_id in linked_ids:
+                    proposal["experiment_id"] = experiment_id
+                    proposal["id"] = f"{contribution['id']}-proposal-{len(proposals) + 1}"
+                    proposals.append(proposal)
+            contribution["proposals"] = proposals
+        return result
 
 
 class ResourceEvidence(ReportedResources):
@@ -293,6 +364,27 @@ def analysis_node(parsed_json_path: Path) -> dict:
          "even when they have no resource measurements. "
          "Identify the claim and table "
          "or figure, and list all required runs, including baselines, seeds and preprocessing. "
+         "Extract the paper's main original contributions as distinct, specific claims. Ground each "
+         "claim in the authors' framing and cite the source blocks and pages in sources. "
+         "Link the evidence for each contribution to the experiments that directly test it, using "
+         "their one-based positions in the experiments list as experiment_numbers. Cite the table, "
+         "figure, ablation, theorem or proof with its source block and page. In scope, describe "
+         "what the cited evidence establishes and name any narrower dataset or model scope. "
+         "Link a synthetic experiment to a theoretical claim only as evidence for the specific "
+         "consequence it tests. Leave experiment_numbers empty for theoretical evidence or evidence "
+         "without an applicable run. Keep contributions even if no evidence or experiment is linked. "
+         "For each contribution with experimental evidence, provide one small reproduction proposal "
+         "when a concrete comparison can be identified. Reference one of that contribution's linked "
+         "experiments by its experiment_number. State the claim tested at the proposed model, dataset "
+         "and metric scope, and list the method and baselines or ablation variants required to test it. "
+         "Use shared_settings for common training settings and run settings for each arm's differences. "
+         "Include relevant rank, batch size, learning rate, epochs or steps, precision and seed. "
+         "Use provenance=reported with the exact source block and page for settings stated in the paper. "
+         "Use provenance=proposed for choices introduced by the reproduction plan and describe them in changes. "
+         "For unspecified settings use provenance=unknown and a null value. Record other missing details "
+         "in missing_information and cite the original experiment in sources. Mark a narrower setup as "
+         "reduced and state what was narrowed. Proposals do not establish feasibility on the target hardware. "
+         "Use an empty proposals list if no runnable comparison can be grounded in the paper. "
          "Evaluate the original setup separately for every hardware option. Use the exact device "
          "names. Treat VRAM as per device unless the paper documents model sharding. "
          "Use standard hardware model names such as NVIDIA A100 or NVIDIA T4 when known. "
@@ -309,9 +401,7 @@ def analysis_node(parsed_json_path: Path) -> dict:
             "paper_content": context,
         }, ensure_ascii=False)),
     ])
-    result = analysis.model_dump(mode="json")
-    for index, experiment in enumerate(result["experiments"], 1):
-        experiment["id"] = f"experiment-{index}"
+    result = analysis.report()
     result["reported_resources"] = extract_resources(
         model, resource_batches(blocks), result["experiments"],
     )

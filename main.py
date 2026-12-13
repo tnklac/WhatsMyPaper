@@ -82,9 +82,26 @@ def main():
     parser.add_argument("--end-year", type=int, help="Last publication year to include.")
     parser.add_argument("--top-k", type=int, default=10, help="Maximum number of papers to return (default: 10).")
     parser.add_argument("--parse-pdfs", action="store_true", help="Save Docling outputs for the selected papers.")
-    parser.add_argument("--analyze-manifest", type=Path, help="Analyze the papers in an existing Docling manifest.")
+    analysis_mode = parser.add_mutually_exclusive_group()
+    analysis_mode.add_argument("--analyze-manifest", type=Path, help="Analyze the papers in an existing Docling manifest.")
+    analysis_mode.add_argument(
+        "--plan-analysis", type=Path, nargs="+", metavar="REPORT",
+        help="Shortlist experiments from saved analysis reports with contribution links.",
+    )
     parser.add_argument("--output-dir", type=Path, default=PDF_RUNS_DIR, help="Directory for Docling outputs.")
     args = parser.parse_args()
+
+    if args.plan_analysis is not None:
+        from nodes.reproduction_plan_node import reproduction_plan
+
+        plans = []
+        for path in args.plan_analysis:
+            try:
+                plans.append(reproduction_plan(json.loads(path.read_text(encoding="utf-8"))))
+            except (OSError, ValueError) as exc:
+                parser.error(f"{path}: {exc}")
+        print(json.dumps({"plans": plans}, ensure_ascii=False, indent=2))
+        return
 
     if args.analyze_manifest is not None:
         from nodes.analysis_node import GeminiUnavailableError, analyze_manifest
