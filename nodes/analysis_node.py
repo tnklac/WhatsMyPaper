@@ -1,7 +1,9 @@
 """Extract reproduction evidence for experiments in a parsed paper."""
 
 import json
+import os
 import re
+import ssl
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -348,7 +350,18 @@ def extract_resources(model, batches: list[list[PaperBlock]], experiments: list[
     return list(catalog.values())
 
 
-URL_PATTERN = re.compile(r"https?://[^\s)>\]\"']+")
+URL_PATTERN = re.compile(
+    r"(?:https?://|(?:www\.)?(?:github\.com|gitlab\.com|huggingface\.co)/)[^\s)>\]\"']+",
+    re.IGNORECASE,
+)
+
+
+def _ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    system_ca = Path("/etc/ssl/certs/ca-certificates.crt")
+    if not os.getenv("SSL_CERT_FILE") and system_ca.is_file():
+        context.load_verify_locations(cafile=str(system_ca))
+    return context
 
 
 def verify_artifact_access(location: str, timeout: float = 5.0) -> dict:
@@ -357,10 +370,13 @@ def verify_artifact_access(location: str, timeout: float = 5.0) -> dict:
     if not match:
         return {"access_verified": False, "access_status": "no_url"}
     url = match.group(0).rstrip(".,;:")
+    if not url.lower().startswith(("http://", "https://")):
+        url = f"https://{url}"
+    context = _ssl_context()
     for method in ("HEAD", "GET"):
         request = Request(url, method=method, headers={"User-Agent": "WhatsMyPaper/0.1"})
         try:
-            with urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout, context=context) as response:
                 code = response.status
                 return {"access_verified": 200 <= code < 400, "access_status": str(code)}
         except HTTPError as exc:
@@ -423,6 +439,10 @@ def assess_hardware_fit(option, reported_resources: list[dict], model_fit: dict 
     }
 
 
+DEFAULT_GEMINI_MODEL = "gemini-4-helium"
+DEFAULT_GEMINI_TIMEOUT = 120.0
+
+
 def analysis_node(parsed_json_path: Path, *, verify_artifacts: bool = True) -> dict:
     """Analyze one Docling JSON export using Gemini."""
     hardware_options = [TARGET_HARDWARE]
@@ -431,7 +451,7 @@ def analysis_node(parsed_json_path: Path, *, verify_artifacts: bool = True) -> d
     context, truncated = paper_context(blocks)
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
     model = ChatGoogleGenerativeAI(
-        model="gemini-4-hydrogen", thinking_level="medium", max_retries=3,
+        model=DEFAULT_GEMINI_MODEL, thinking_level="medium", max_retries=3, timeout=DEFAULT_GEMINI_TIMEOUT,
     )
     analysis = model.with_structured_output(PaperAnalysis).invoke([
         ("system",
@@ -539,10 +559,10 @@ def analyze_manifest(manifest_path: Path, *, resume: bool = False, verify_artifa
         try:
             report = analysis_node(source, verify_artifacts=verify_artifacts)
         except ServerError as exc:
-            if exc.code != 503:
+            if exc.code not in (503, 504):
                 raise
             raise GeminiUnavailableError(
-                f"Gemini returned HTTP 503 while analyzing {paper_label}. "
+                f"Gemini returned HTTP {exc.code} while analyzing {paper_label}. "
                 f"Completed reports from this run: {len(outputs)}."
             ) from exc
         report.update(paper_id=entry["id"], title=entry["title"], pdf_url=entry["pdf_url"])

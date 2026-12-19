@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 
 from nodes.analysis_node import analyze_manifest, assess_hardware_fit, verify_artifact_access
 from nodes.paper_search_node import TARGET_HARDWARE
-from nodes.reproduction_plan_node import rerank_plans
+from nodes.reproduction_plan_node import reproduction_plan, rerank_plans
 
 
 class TestAnalysisHelpers(unittest.TestCase):
@@ -41,6 +41,16 @@ class TestAnalysisHelpers(unittest.TestCase):
             verify_artifact_access("Authors mention internal scripts only."),
             {"access_verified": False, "access_status": "no_url"},
         )
+
+    def test_verify_artifact_access_handles_bare_github_url(self):
+        ok_resp = MagicMock()
+        ok_resp.status = 200
+        ok_resp.__enter__.return_value = ok_resp
+        ok_resp.__exit__.return_value = False
+        with patch("nodes.analysis_node.urlopen", return_value=ok_resp) as mock_open:
+            result = verify_artifact_access("github.com/rosa-paper/rosa")
+        self.assertEqual(result, {"access_verified": True, "access_status": "200"})
+        self.assertEqual(mock_open.call_args.args[0].full_url, "https://github.com/rosa-paper/rosa")
 
     def test_verify_artifact_access_falls_back_from_head_405_to_get(self):
         head_err = HTTPError("https://github.com/org/repo", 405, "Method Not Allowed", {}, None)
@@ -116,6 +126,86 @@ class TestRerankPlans(unittest.TestCase):
         ]
         ranked = rerank_plans(plans)
         self.assertEqual([r["paper_id"] for r in ranked], ["W_likely_verified", "W_unknown", "W_does_not_fit"])
+
+    def test_reproduction_plan_prefers_proposals_on_coverage_tie(self):
+        report = {
+            "paper_id": "W_tie",
+            "title": "Tie Paper",
+            "experiments": [
+                {
+                    "id": "experiment-1",
+                    "experiment": "Main without proposal",
+                    "importance": "main",
+                    "required_runs": ["run-a"],
+                    "reproduction_scope": {"original_setup": "s1", "reduced_setup": None, "claim_retained": None},
+                    "hardware_fit": [{"hardware": "NVIDIA T4", "status": "unknown", "bottleneck": "none"}],
+                    "artifacts": [],
+                    "missing_information": [],
+                },
+                {
+                    "id": "experiment-2",
+                    "experiment": "Supporting with proposal",
+                    "importance": "supporting",
+                    "required_runs": ["run-b"],
+                    "reproduction_scope": {"original_setup": "s2", "reduced_setup": None, "claim_retained": None},
+                    "hardware_fit": [{"hardware": "NVIDIA T4", "status": "unknown", "bottleneck": "none"}],
+                    "artifacts": [],
+                    "missing_information": [],
+                },
+            ],
+            "contributions": [
+                {
+                    "id": "contribution-1",
+                    "claim": "Claim 1",
+                    "sources": ["p.1"],
+                    "evidence": [{"kind": "table", "source": "Table 1", "scope": "all", "experiment_ids": ["experiment-1", "experiment-2"]}],
+                    "proposals": [{"id": "p1", "experiment_id": "experiment-2"}],
+                },
+            ],
+        }
+        plan = reproduction_plan(report)
+        self.assertEqual(plan["suggested_experiment_ids"], ["experiment-2"])
+
+    def test_rerank_detects_proposal_on_non_top_candidate(self):
+        plans = [
+            {
+                "paper_id": "W_no_proposal",
+                "title": "No Proposal",
+                "suggested_experiment_ids": ["e1"],
+                "candidate_experiments": [{
+                    "experiment_id": "e1",
+                    "hardware_fit": [{"status": "unknown"}],
+                    "artifacts": [{"kind": "code", "access_verified": True}],
+                    "proposals": [],
+                    "required_runs": ["r1"],
+                }],
+            },
+            {
+                "paper_id": "W_non_top_proposal",
+                "title": "Proposal On Non-Top Candidate",
+                "suggested_experiment_ids": ["e1"],
+                "candidate_experiments": [
+                    {
+                        "experiment_id": "e1",
+                        "hardware_fit": [{"status": "unknown"}],
+                        "artifacts": [{"kind": "code", "access_verified": True}],
+                        "proposals": [],
+                        "required_runs": ["r1", "r2", "r3"],
+                    },
+                    {
+                        "experiment_id": "e2",
+                        "hardware_fit": [{"status": "unknown"}],
+                        "artifacts": [],
+                        "proposals": [{"id": "p1"}],
+                        "required_runs": ["r4"],
+                    },
+                ],
+            },
+        ]
+        ranked = rerank_plans(plans)
+        self.assertEqual([r["paper_id"] for r in ranked], ["W_non_top_proposal", "W_no_proposal"])
+        self.assertTrue(ranked[0]["has_proposal"])
+        self.assertFalse(ranked[1]["has_proposal"])
 
 
 if __name__ == "__main__":

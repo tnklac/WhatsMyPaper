@@ -51,6 +51,7 @@ def reproduction_plan(report: dict) -> dict:
     while remaining:
         candidate = max(candidates, key=lambda item: (
             len(remaining.intersection(item["contribution_ids"])),
+            bool(item["proposals"]),
             item["importance"] == "main",
         ))
         suggested_ids.append(candidate["experiment_id"])
@@ -91,7 +92,7 @@ def rerank_plans(plans: list[dict]) -> list[dict]:
         )
         top_id = (plan.get("suggested_experiment_ids") or [None])[0]
         top_candidate = next((c for c in candidates if c["experiment_id"] == top_id), candidates[0])
-        has_proposal = bool(top_candidate.get("proposals"))
+        has_proposal = any(c.get("proposals") for c in candidates)
         run_count = len(top_candidate.get("required_runs", []))
         return (best_hw, 0 if has_verified_code else 1, 0 if has_proposal else 1, run_count, index)
 
@@ -113,6 +114,6 @@ def rerank_plans(plans: list[dict]) -> list[dict]:
             ),
             "suggested_experiment_id": top_id,
             "suggested_run_count": len(top_candidate.get("required_runs", [])) if top_candidate else 0,
-            "has_proposal": bool(top_candidate and top_candidate.get("proposals")),
+            "has_proposal": any(c.get("proposals") for c in candidates),
         })
     return ranked
