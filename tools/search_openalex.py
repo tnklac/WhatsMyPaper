@@ -100,7 +100,7 @@ def conference_proceedings(name, year_filter):
 REVIEW_TITLE = re.compile(
     r"\b(?:a|an)\s+(?:(?:systematic|comprehensive|critical|scoping|narrative)\s+)?"
     r"(?:literature\s+)?(?:survey|review)\b(?:\s+(?:of|on|from|about|for|and)\b|\s*(?:[:—–-]|$))"
-    r"|\b(?:systematic(?:\s+literature)?|scoping|narrative|critical)\s+review\b"
+    r"|\b(?:systematic(?:\s+literature)?|comprehensive|scoping|narrative|critical)\s+(?:review|survey)\b"
     r"|\bsystematic\s+mapping\s+study\b",
     re.IGNORECASE,
 )

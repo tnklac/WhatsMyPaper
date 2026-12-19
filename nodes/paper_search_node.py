@@ -1,6 +1,7 @@
 """Search OpenAlex with user-supplied filters."""
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
@@ -23,6 +24,7 @@ class Hardware(BaseModel):
 
 
 TARGET_HARDWARE = Hardware(device="NVIDIA T4", count=2, vram_gb_per_device=16)
+DEFAULT_LOOKBACK_YEARS = 5
 
 ResearchField = Literal["ML", "CV", "NLP", "mmAI"]
 
@@ -133,6 +135,9 @@ def paper_search_node(request: PaperSearchInput) -> dict:
             f"suitable for full reproduction on {TARGET_HARDWARE.count}x {TARGET_HARDWARE.device} "
             f"{int(TARGET_HARDWARE.vram_gb_per_device)}GB GPUs"
         )
+    start_year = request.start_year
+    if start_year is None and request.end_year is None:
+        start_year = date.today().year - DEFAULT_LOOKBACK_YEARS + 1
     result = search_papers(
         query=query,
         field_query=field_query,
@@ -141,7 +146,7 @@ def paper_search_node(request: PaperSearchInput) -> dict:
         open_access_only=request.field is not None,
         conference=venue.name if venue and venue.type == "conference" else None,
         journal=venue.name if venue and venue.type == "journal" else None,
-        start_year=request.start_year,
+        start_year=start_year,
         end_year=request.end_year,
         limit=request.top_k,
     )

@@ -78,7 +78,10 @@ def main():
     venue_filter = parser.add_mutually_exclusive_group()
     venue_filter.add_argument("--conference", help="Conference name or acronym.")
     venue_filter.add_argument("--journal", help="Full journal name or OpenAlex source ID.")
-    parser.add_argument("--start-year", type=int, help="First publication year to include.")
+    parser.add_argument(
+        "--start-year", type=int,
+        help="First publication year to include (defaults to the last 5 years when no year bound is given).",
+    )
     parser.add_argument("--end-year", type=int, help="Last publication year to include.")
     parser.add_argument("--top-k", type=int, default=10, help="Maximum number of papers to return (default: 10).")
     parser.add_argument("--parse-pdfs", action="store_true", help="Save Docling outputs for the selected papers.")
