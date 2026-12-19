@@ -91,11 +91,15 @@ def main():
         "--plan-analysis", type=Path, nargs="+", metavar="REPORT",
         help="Shortlist experiments from saved analysis reports with contribution links.",
     )
+    parser.add_argument(
+        "--resume", action="store_true",
+        help="With --analyze-manifest, skip papers whose analysis JSON already exists.",
+    )
     parser.add_argument("--output-dir", type=Path, default=PDF_RUNS_DIR, help="Directory for Docling outputs.")
     args = parser.parse_args()
 
     if args.plan_analysis is not None:
-        from nodes.reproduction_plan_node import reproduction_plan
+        from nodes.reproduction_plan_node import reproduction_plan, rerank_plans
 
         plans = []
         for path in args.plan_analysis:
@@ -103,14 +107,14 @@ def main():
                 plans.append(reproduction_plan(json.loads(path.read_text(encoding="utf-8"))))
             except (OSError, ValueError) as exc:
                 parser.error(f"{path}: {exc}")
-        print(json.dumps({"plans": plans}, ensure_ascii=False, indent=2))
+        print(json.dumps({"ranked_papers": rerank_plans(plans), "plans": plans}, ensure_ascii=False, indent=2))
         return
 
     if args.analyze_manifest is not None:
         from nodes.analysis_node import GeminiUnavailableError, analyze_manifest
 
         try:
-            outputs = analyze_manifest(args.analyze_manifest)
+            outputs = analyze_manifest(args.analyze_manifest, resume=args.resume)
         except GeminiUnavailableError as exc:
             parser.exit(1, f"{exc}\n")
         print(json.dumps({"analyses": [str(path) for path in outputs]}, indent=2))

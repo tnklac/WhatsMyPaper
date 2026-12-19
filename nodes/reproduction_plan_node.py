@@ -40,6 +40,7 @@ def reproduction_plan(report: dict) -> dict:
             "required_runs": list(dict.fromkeys(experiment["required_runs"])),
             "reproduction_scope": experiment["reproduction_scope"],
             "hardware_fit": experiment["hardware_fit"],
+            "artifacts": experiment.get("artifacts", []),
             "missing_information": experiment["missing_information"],
         })
 
@@ -66,3 +67,52 @@ def reproduction_plan(report: dict) -> dict:
         "candidate_experiments": candidates,
         "contributions_without_linked_runs": unlinked,
     }
+
+
+HARDWARE_FIT_RANK = {"fits": 0, "likely_fits": 1, "unknown": 2, "does_not_fit": 3}
+
+
+def rerank_plans(plans: list[dict]) -> list[dict]:
+    """Order paper plans offline for full-reproducibility screening."""
+    def _sort_key(indexed_plan: tuple[int, dict]) -> tuple:
+        index, plan = indexed_plan
+        candidates = plan.get("candidate_experiments", [])
+        if not candidates:
+            return (4, 1, 1, 10**6, index)
+        best_hw = min(
+            HARDWARE_FIT_RANK.get(fit.get("status", "unknown"), 2)
+            for candidate in candidates
+            for fit in candidate.get("hardware_fit", [])
+        ) if any(c.get("hardware_fit") for c in candidates) else 2
+        has_verified_code = any(
+            artifact.get("kind") == "code" and artifact.get("access_verified") is True
+            for candidate in candidates
+            for artifact in candidate.get("artifacts", [])
+        )
+        top_id = (plan.get("suggested_experiment_ids") or [None])[0]
+        top_candidate = next((c for c in candidates if c["experiment_id"] == top_id), candidates[0])
+        has_proposal = bool(top_candidate.get("proposals"))
+        run_count = len(top_candidate.get("required_runs", []))
+        return (best_hw, 0 if has_verified_code else 1, 0 if has_proposal else 1, run_count, index)
+
+    ranked = []
+    for rank, (_, plan) in enumerate(sorted(enumerate(plans), key=_sort_key), start=1):
+        candidates = plan.get("candidate_experiments", [])
+        top_id = (plan.get("suggested_experiment_ids") or [None])[0]
+        top_candidate = next((c for c in candidates if c["experiment_id"] == top_id), None)
+        statuses = [fit.get("status", "unknown") for c in candidates for fit in c.get("hardware_fit", [])]
+        best_status = min(statuses, key=lambda s: HARDWARE_FIT_RANK.get(s, 2)) if statuses else "unknown"
+        ranked.append({
+            "rank": rank,
+            "paper_id": plan.get("paper_id"),
+            "title": plan.get("title"),
+            "best_hardware_fit": best_status,
+            "has_verified_code": any(
+                a.get("kind") == "code" and a.get("access_verified") is True
+                for c in candidates for a in c.get("artifacts", [])
+            ),
+            "suggested_experiment_id": top_id,
+            "suggested_run_count": len(top_candidate.get("required_runs", [])) if top_candidate else 0,
+            "has_proposal": bool(top_candidate and top_candidate.get("proposals")),
+        })
+    return ranked
