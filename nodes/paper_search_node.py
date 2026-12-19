@@ -76,6 +76,7 @@ RESOURCE_QUERIES = {
         '"experimental setup" OR "implementation details" OR "we fine-tune" '
         'OR "training configuration" OR "batch size"'
     ),
+    "artifacts": '"github.com" OR "huggingface" OR "code is available" OR "code available"',
 }
 
 
@@ -120,15 +121,24 @@ def paper_search_node(request: PaperSearchInput) -> dict:
     venue = request.venue
     query = request.query
     field_query = None
+    semantic_query = None
     if request.field is not None and request.topic is not None:
         field_query = FIELD_QUERIES[request.field]
         query = TOPIC_QUERIES[request.field].get(request.topic.casefold())
         if query is None:
             query = json.dumps(request.topic, ensure_ascii=False)
+        semantic_query = (
+            f"{request.topic} in {request.field} with publicly available code, "
+            "detailed experimental setup, hardware or memory requirements, "
+            f"suitable for full reproduction on {TARGET_HARDWARE.count}x {TARGET_HARDWARE.device} "
+            f"{int(TARGET_HARDWARE.vram_gb_per_device)}GB GPUs"
+        )
     result = search_papers(
         query=query,
         field_query=field_query,
         resource_queries=RESOURCE_QUERIES if request.field is not None else None,
+        semantic_query=semantic_query,
+        open_access_only=request.field is not None,
         conference=venue.name if venue and venue.type == "conference" else None,
         journal=venue.name if venue and venue.type == "journal" else None,
         start_year=request.start_year,

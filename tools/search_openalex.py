@@ -6,7 +6,6 @@ import os
 import re
 import ssl
 from datetime import date
-from itertools import zip_longest
 from pathlib import Path
 from time import sleep
 from urllib.error import HTTPError, URLError
@@ -100,10 +99,51 @@ def conference_proceedings(name, year_filter):
 
 REVIEW_TITLE = re.compile(
     r"\b(?:a|an)\s+(?:(?:systematic|comprehensive|critical|scoping|narrative)\s+)?"
-    r"(?:literature\s+)?(?:survey|review)\b(?:\s+(?:of|on|from|about|for)\b|\s*(?:[:—–-]|$))"
-    r"|\b(?:systematic(?:\s+literature)?|scoping|narrative)\s+review\b",
+    r"(?:literature\s+)?(?:survey|review)\b(?:\s+(?:of|on|from|about|for|and)\b|\s*(?:[:—–-]|$))"
+    r"|\b(?:systematic(?:\s+literature)?|scoping|narrative|critical)\s+review\b"
+    r"|\bsystematic\s+mapping\s+study\b",
     re.IGNORECASE,
 )
+
+CODE_SIGNAL = re.compile(
+    r"github\.com|gitlab\.com|huggingface\.co|\bcode\s+(?:is\s+)?available\b",
+    re.IGNORECASE,
+)
+
+
+def decode_abstract(inverted_index: dict | None) -> str | None:
+    if not inverted_index:
+        return None
+    words = sorted((pos, word) for word, positions in inverted_index.items() for pos in positions)
+    return " ".join(word for _, word in words) or None
+
+
+def semantic_results(semantic_query: str, limit: int, select: str, filters: list[str]):
+    params = {
+        "search.semantic": semantic_query[:2000],
+        "select": select,
+        "per_page": min(limit, 50),
+    }
+    if filters:
+        params["filter"] = ",".join(filters)
+    works = []
+    for rank, work in enumerate(get_results("works", **params), start=1):
+        if work.get("type") == "review" or REVIEW_TITLE.search(work.get("display_name") or ""):
+            continue
+        works.append((rank, work))
+    return works
+
+
+def _rrf_rank_map(variants: dict[str, list[tuple[int, dict]]], k: int = 60) -> dict[str, int]:
+    scores: dict[str, float] = {}
+    for matches in variants.values():
+        for rank, work in matches:
+            wid = work["id"]
+            scores[wid] = scores.get(wid, 0.0) + 1.0 / (k + rank)
+    return {
+        wid: pos
+        for pos, (wid, _) in enumerate(sorted(scores.items(), key=lambda item: item[1], reverse=True), start=1)
+    }
 
 
 def research_results(limit, **params):
@@ -128,6 +168,8 @@ def search_papers(
     *,
     field_query: str | None = None,
     resource_queries: dict[str, str] | None = None,
+    semantic_query: str | None = None,
+    open_access_only: bool = False,
     conference: str | None = None,
     journal: str | None = None,
     years: int | None = None,
@@ -228,29 +270,55 @@ def search_papers(
                 )
             journal_id = matches[0]["id"].rsplit("/", 1)[-1]
         filters.append(f"primary_location.source.id:{journal_id}")
+    if open_access_only:
+        filters.extend(("type:!review", "is_oa:true"))
     if filters:
         params["filter"] = ",".join(filters)
 
-    matches = research_results(limit, **params)
+    pool_limit = min(max(limit * 2, 10), 50) if (resource_queries or semantic_query) else limit
+    matches = research_results(pool_limit, **params)
     works = [work for _, work in matches]
-    retrieval_ranks = {}
+    retrieval_ranks: dict[str, dict[str, int]] = {}
+    code_signals: dict[str, bool] = {}
     if resource_queries and query is not None:
-        variants = {"topic": matches}
+        lexical_variants = {"topic": matches}
         for name, terms in resource_queries.items():
-            variants[name] = research_results(
-                limit,
+            lexical_variants[name] = research_results(
+                pool_limit,
                 **{**params, "search": f"({query}) AND ({terms})"},
             )
-        for name, matches in variants.items():
-            for rank, work in matches:
+        all_works: dict[str, dict] = {}
+        for name, variant_matches in lexical_variants.items():
+            for rank, work in variant_matches:
+                all_works.setdefault(work["id"], work)
                 retrieval_ranks.setdefault(work["id"], {})[name] = rank
-        unique_works = {}
-        for rank_group in zip_longest(*variants.values()):
-            for match in rank_group:
-                if match is not None:
-                    _, work = match
-                    unique_works.setdefault(work["id"], work)
-        works = list(unique_works.values())[:limit]
+        lexical_ranks = _rrf_rank_map(lexical_variants)
+
+        sem_ranks: dict[str, int] = {}
+        if semantic_query:
+            sem_matches = semantic_results(semantic_query.strip(), pool_limit, fields, filters)
+            for rank, work in sem_matches:
+                all_works.setdefault(work["id"], work)
+                retrieval_ranks.setdefault(work["id"], {})["semantic"] = rank
+                sem_ranks[work["id"]] = rank
+
+        # Balanced 2-channel RRF (lexical + semantic), favoring papers with public code signals.
+        def _hybrid_score(wid: str) -> float:
+            work = all_works[wid]
+            abstract = decode_abstract(work.get("abstract_inverted_index"))
+            has_code = "artifacts" in retrieval_ranks.get(wid, {}) or bool(abstract and CODE_SIGNAL.search(abstract))
+            code_signals[wid] = has_code
+            score = 0.0
+            if wid in lexical_ranks:
+                score += 1.0 / (60 + lexical_ranks[wid])
+            if wid in sem_ranks:
+                score += 1.0 / (60 + sem_ranks[wid])
+            if has_code:
+                score += 0.005
+            return score
+
+        ranked_ids = sorted(all_works, key=_hybrid_score, reverse=True)
+        works = [all_works[wid] for wid in ranked_ids[:limit]]
 
     papers = []
     for work in works:
@@ -270,11 +338,11 @@ def search_papers(
             "landing_page_url": location.get("landing_page_url") or (work.get("primary_location") or {}).get("landing_page_url"),
         }
         if include_abstract:
-            index = work.get("abstract_inverted_index") or {}
-            words = sorted((pos, word) for word, positions in index.items() for pos in positions)
-            paper["abstract"] = " ".join(word for _, word in words) or None
+            paper["abstract"] = decode_abstract(work.get("abstract_inverted_index"))
         if work["id"] in retrieval_ranks:
             paper["retrieval_ranks"] = retrieval_ranks[work["id"]]
+        if work["id"] in code_signals:
+            paper["has_code_signal"] = code_signals[work["id"]]
         papers.append(paper)
 
     return {
