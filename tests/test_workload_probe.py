@@ -137,6 +137,32 @@ class TestWorkloadProbeNode(unittest.TestCase):
         self.assertIsNotNone(probe["peak_vram_mb_per_gpu"])
         self.assertAlmostEqual(probe["peak_vram_mb_per_gpu"], 10265.0, places=1)
 
+    def test_normalize_probe_skips_zero_nvidia_smi_and_batch_4papers(self):
+        raw_zero_smi = {
+            "environment": {"gpu_count": 1, "gpus": [{"name": "Tesla T4", "total_vram_mb": 14911.69}]},
+            "arms": [{
+                "name": "arm0",
+                "status": "ok",
+                "nvidia_smi_peak_mb_per_gpu": [0.0],
+                "peak_vram_reserved_mb_per_gpu": [4321.5],
+                "peak_vram_allocated_mb_per_gpu": [3210.0],
+            }],
+        }
+        probe = normalize_probe(raw_zero_smi, backend="kaggle")
+        self.assertAlmostEqual(probe["peak_vram_mb_per_gpu"], 4321.5, places=1)
+
+        batch_path = Path(__file__).resolve().parents[1] / "experiments" / "batch_4papers" / "kaggle_output" / "batch_probe_report.json"
+        batch_raw = json.loads(batch_path.read_text(encoding="utf-8"))
+        expected = {
+            "01_pissa_probe.py": 10122.0,
+            "02_rosa_probe.py": 5976.0,
+            "03_qlora_mt_probe.py": 6784.0,
+            "04_pf2lora_probe.py": 2058.0,
+        }
+        for job in batch_raw["jobs"]:
+            norm = normalize_probe(job["raw_report"], backend="kaggle")
+            self.assertAlmostEqual(norm["peak_vram_mb_per_gpu"], expected[job["script"]], places=1)
+
     def test_run_probe_export_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

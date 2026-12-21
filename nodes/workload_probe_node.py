@@ -96,9 +96,11 @@ def normalize_probe(
     step_times: list[float] = []
     est_minutes: list[float] = []
     for arm in arms:
-        smi_vals = _extract_vram_values(arm.get("nvidia_smi_peak_mb_per_gpu"))
-        alloc_vals = _extract_vram_values(arm.get("peak_vram_allocated_mb_per_gpu"))
-        vram_samples.extend(smi_vals or alloc_vals)
+        for key in ("nvidia_smi_peak_mb_per_gpu", "peak_vram_reserved_mb_per_gpu", "peak_vram_allocated_mb_per_gpu"):
+            arm_vram = _extract_vram_values(arm.get(key))
+            if arm_vram and max(arm_vram) > 0:
+                vram_samples.extend(arm_vram)
+                break
         if isinstance(arm.get("mean_sec_per_step"), (int, float)):
             step_times.append(float(arm["mean_sec_per_step"]))
         est = arm.get("estimated_10_epoch_minutes")
