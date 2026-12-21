@@ -96,8 +96,16 @@ def main():
         help="Run or export a workload probe script.",
     )
     analysis_mode.add_argument(
+        "--probe-batch", type=Path, nargs="+", metavar="SCRIPT",
+        help="Run or export multiple workload probe scripts in a single batch.",
+    )
+    analysis_mode.add_argument(
         "--import-probe", type=Path, metavar="PROBE_JSON",
         help="Merge a saved workload probe JSON into an analysis report (requires --into).",
+    )
+    analysis_mode.add_argument(
+        "--generate-probe", type=Path, metavar="REPORT_JSON",
+        help="Generate a workload probe script from a saved analysis report.",
     )
     parser.add_argument(
         "--probe-backend", choices=("kaggle", "local", "export_only"), default="export_only",
@@ -110,7 +118,14 @@ def main():
         "--probe-out", type=Path, default=Path("probe_output"), metavar="DIR",
         help="Output directory for workload probe artifacts (default: probe_output).",
     )
+    parser.add_argument(
+        "--parallel-single-gpu", action="store_true",
+        help="With --probe-batch, run up to 2 single-GPU jobs concurrently when >= 2 GPUs are available.",
+    )
     parser.add_argument("--into", type=Path, metavar="REPORT_JSON", help="Target analysis report JSON for --import-probe.")
+    parser.add_argument("--experiment-id", help="Target experiment ID for --generate-probe.")
+    parser.add_argument("--probe-epochs", type=int, default=1, help="Epochs for --generate-probe (default: 1).")
+    parser.add_argument("--probe-max-steps", type=int, default=20, help="Max steps per arm for --generate-probe (default: 20).")
     parser.add_argument(
         "--resume", action="store_true",
         help="With --analyze-manifest, skip papers whose analysis JSON already exists.",
@@ -136,6 +151,25 @@ def main():
         print(json.dumps(probe, ensure_ascii=False, indent=2))
         return
 
+    if args.probe_batch is not None:
+        from nodes.workload_probe_node import run_batch_probe
+        from tools.kaggle_mcp import KaggleMCPError
+
+        try:
+            batch_probe = run_batch_probe(
+                args.probe_batch,
+                args.probe_backend,
+                out_dir=args.probe_out,
+                parallel_single_gpu=args.parallel_single_gpu,
+                kaggle_user=args.kaggle_user,
+                slug=args.kaggle_slug,
+                token=args.kaggle_token,
+            )
+        except (OSError, ValueError, KaggleMCPError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(batch_probe, ensure_ascii=False, indent=2))
+        return
+
     if args.import_probe is not None:
         if args.into is None:
             parser.error("--import-probe requires --into REPORT_JSON")
@@ -149,6 +183,26 @@ def main():
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             parser.exit(1, f"{exc}\n")
         print(json.dumps({"updated_report": str(args.into), "probe_status": probe.get("status")}, indent=2))
+        return
+
+    if args.generate_probe is not None:
+        from nodes.probe_codegen_node import generate_probe_script
+
+        try:
+            report = json.loads(args.generate_probe.read_text(encoding="utf-8"))
+            out_path = args.probe_out
+            if out_path.suffix != ".py":
+                out_path = out_path / f"probe_{args.generate_probe.stem}.py"
+            result = generate_probe_script(
+                report,
+                out_path=out_path,
+                experiment_id=args.experiment_id,
+                epochs=args.probe_epochs,
+                max_steps=args.probe_max_steps,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return
 
     if args.plan_analysis is not None:

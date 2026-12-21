@@ -9,7 +9,14 @@ from unittest.mock import MagicMock, patch
 
 from main import main
 from nodes.reproduction_plan_node import reproduction_plan, rerank_plans
-from nodes.workload_probe_node import apply_probe_to_report, normalize_probe, run_probe
+from nodes.workload_probe_node import (
+    apply_probe_to_report,
+    build_batch_runner_script,
+    normalize_batch_probe,
+    normalize_probe,
+    run_batch_probe,
+    run_probe,
+)
 from tools import kaggle_mcp
 
 
@@ -121,6 +128,14 @@ class TestWorkloadProbeNode(unittest.TestCase):
         self.assertEqual(probe["status"], "fits")
         self.assertAlmostEqual(probe["peak_vram_mb_per_gpu"], 3855.0, places=1)
         self.assertEqual(probe["measured_hardware"]["gpu_count"], 2)
+
+    def test_normalize_probe_on_actual_pissa_pilot_report_list_vram(self):
+        report_path = Path(__file__).resolve().parents[1] / "experiments" / "pissa_pilot" / "kaggle_output_v3" / "probe_report.json"
+        raw = json.loads(report_path.read_text(encoding="utf-8"))
+        probe = normalize_probe(raw, backend="kaggle", source="cymeu4l0t/pissa-deberta-rte-t4x2-probe")
+        self.assertEqual(probe["status"], "fits")
+        self.assertIsNotNone(probe["peak_vram_mb_per_gpu"])
+        self.assertAlmostEqual(probe["peak_vram_mb_per_gpu"], 10265.0, places=1)
 
     def test_run_probe_export_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -305,3 +320,226 @@ class TestMainProbeCLI(unittest.TestCase):
             updated = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(updated["experiments"][0]["hardware_fit"][0]["status"], "fits")
             self.assertEqual(updated["experiments"][0]["estimated_runtime"][0]["confidence"], "measured_pilot")
+
+
+class TestBatchWorkloadProbe(unittest.TestCase):
+    def _write_dummy_ok_script(self, path: Path, *, exp_id: str = "exp-ok") -> Path:
+        path.write_text(
+            "import argparse, json\n"
+            "from pathlib import Path\n"
+            "p = argparse.ArgumentParser()\n"
+            "p.add_argument('--output-dir', required=True)\n"
+            "args = p.parse_args()\n"
+            f"Path(args.output_dir, '{path.stem}_report.json').write_text(json.dumps({{\n"
+            "    'paper_id': 'W1',\n"
+            f"    'experiment_id': {exp_id!r},\n"
+            "    'arms': [{'arm': 'a', 'status': 'ok', 'mean_sec_per_step': 0.25,\n"
+            "              'estimated_10_epoch_minutes': 5.0,\n"
+            "              'nvidia_smi_peak_mb_per_gpu': {'cuda:0': {'peak_used_mb': 1024}}}]\n"
+            "}), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def _write_dummy_fail_script(self, path: Path) -> Path:
+        path.write_text(
+            "import sys\n"
+            "sys.stderr.write('intentional failure\\n')\n"
+            "sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_build_batch_runner_script_compiles_and_embeds_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            s1 = self._write_dummy_ok_script(tmp_dir / "one.py")
+            s2 = self._write_dummy_fail_script(tmp_dir / "two.py")
+
+            for parallel in (False, True):
+                src = build_batch_runner_script([s1, s2], parallel_single_gpu=parallel, per_job_timeout_sec=120)
+                compile(src, "run_batch_probe.py", "exec")
+                self.assertIn("one.py", src)
+                self.assertIn("two.py", src)
+                self.assertIn(f"PARALLEL_SINGLE_GPU = {parallel!r}", src)
+                self.assertIn("PER_JOB_TIMEOUT_SEC = 120", src)
+
+    def test_run_batch_probe_local_isolates_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ok_script = self._write_dummy_ok_script(tmp_dir / "good.py", exp_id="exp-good")
+            bad_script = self._write_dummy_fail_script(tmp_dir / "bad.py")
+            out_dir = tmp_dir / "batch_out"
+
+            res = run_batch_probe([ok_script, bad_script], "local", out_dir=out_dir)
+            self.assertEqual(res["backend"], "local")
+            self.assertTrue(res["batch"])
+            self.assertEqual(len(res["results"]), 2)
+
+            by_script = {r["script"]: r for r in res["results"]}
+            self.assertEqual(by_script["good.py"]["status"], "fits")
+            self.assertEqual(by_script["good.py"]["experiment_id"], "exp-good")
+            self.assertEqual(by_script["good.py"]["peak_vram_mb_per_gpu"], 1024.0)
+
+            self.assertEqual(by_script["bad.py"]["status"], "error")
+            self.assertIn("intentional failure", by_script["bad.py"].get("error", ""))
+
+            self.assertTrue((out_dir / "run_batch_probe.py").is_file())
+            self.assertTrue((out_dir / "batch_probe_report.json").is_file())
+            self.assertTrue((out_dir / "local_batch_probe.log").is_file())
+
+    def test_run_batch_probe_local_classifies_import_error_as_env_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_err_script = tmp_dir / "missing_dep.py"
+            env_err_script.write_text("raise ImportError('No module named foo')\n", encoding="utf-8")
+            out_dir = tmp_dir / "batch_env_err"
+
+            res = run_batch_probe([env_err_script], "local", out_dir=out_dir)
+            self.assertEqual(len(res["results"]), 1)
+            self.assertEqual(res["results"][0]["status"], "env_error")
+            self.assertIn("No module named foo", res["results"][0].get("error", ""))
+
+    def test_run_batch_probe_export_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            s1 = self._write_dummy_ok_script(tmp_dir / "a.py")
+            s2 = self._write_dummy_ok_script(tmp_dir / "b.py")
+            out_dir = tmp_dir / "export_out"
+
+            res = run_batch_probe([s1, s2], "export_only", out_dir=out_dir, parallel_single_gpu=True)
+            self.assertEqual(res["backend"], "export_only")
+            self.assertTrue(res["batch"])
+            self.assertEqual(res["status"], "exported")
+            self.assertEqual(res["scripts"], ["a.py", "b.py"])
+
+            self.assertTrue((out_dir / "run_batch_probe.py").is_file())
+            self.assertTrue((out_dir / "README_RUN.md").is_file())
+            report_path = out_dir / "batch_probe_report.json"
+            self.assertTrue(report_path.is_file())
+            saved = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "exported")
+            compile((out_dir / "run_batch_probe.py").read_text(encoding="utf-8"), "run_batch_probe.py", "exec")
+
+    def test_run_batch_probe_kaggle_mocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            s1 = self._write_dummy_ok_script(tmp_dir / "s1.py", exp_id="exp-1")
+            s2 = self._write_dummy_fail_script(tmp_dir / "s2.py")
+            out_dir = tmp_dir / "kaggle_out"
+
+            raw_batch = {
+                "jobs": [
+                    {
+                        "job_id": "job_0_s1",
+                        "script": "s1.py",
+                        "status": "ok",
+                        "raw_report": {
+                            "paper_id": "W1",
+                            "experiment_id": "exp-1",
+                            "arms": [{
+                                "arm": "a",
+                                "status": "ok",
+                                "mean_sec_per_step": 0.5,
+                                "estimated_10_epoch_minutes": 10.0,
+                                "nvidia_smi_peak_mb_per_gpu": {"cuda:0": {"peak_used_mb": 2048}},
+                            }],
+                        },
+                    },
+                    {
+                        "job_id": "job_1_s2",
+                        "script": "s2.py",
+                        "status": "error",
+                        "raw_report": None,
+                        "error": "boom",
+                    },
+                ]
+            }
+
+            def fake_download(url, dest):
+                Path(dest).write_text(json.dumps(raw_batch), encoding="utf-8")
+                return Path(dest)
+
+            with patch("tools.kaggle_mcp.save_notebook", wraps=kaggle_mcp.save_notebook) as m_save, \
+                 patch("tools.kaggle_mcp.call_tool", return_value={"id": 99}) as m_call, \
+                 patch("tools.kaggle_mcp.session_status", side_effect=[{"status": "RUNNING"}, {"status": "COMPLETE"}]), \
+                 patch("tools.kaggle_mcp.session_output", return_value={
+                     "log": '{"stream_name":"stdout","data":"batch done"}\n',
+                     "files": [{"url": "https://signed/batch_probe_report.json", "file_name": "batch_probe_report.json"}],
+                 }), \
+                 patch("tools.kaggle_mcp.download", side_effect=fake_download), \
+                 patch("nodes.workload_probe_node.time.sleep"):
+                res = run_batch_probe(
+                    [s1, s2],
+                    "kaggle",
+                    out_dir=out_dir,
+                    kaggle_user="u1",
+                    slug="batch-slug",
+                    poll_sec=1,
+                )
+
+            m_save.assert_called_once()
+            m_call.assert_called_once()
+            tool_name, req_payload = m_call.call_args.args[:2]
+            self.assertEqual(tool_name, "save_notebook")
+            self.assertEqual(req_payload["machineShapeNullable"], "NvidiaTeslaT4")
+            self.assertIs(req_payload["enableGpuNullable"], True)
+            self.assertIs(req_payload["enableInternetNullable"], True)
+
+            self.assertEqual(res["backend"], "kaggle")
+            self.assertTrue(res["batch"])
+            self.assertEqual(res["source"], "u1/batch-slug")
+            self.assertEqual(len(res["results"]), 2)
+            self.assertEqual(res["results"][0]["status"], "fits")
+            self.assertEqual(res["results"][1]["status"], "error")
+            self.assertTrue((out_dir / "batch-slug.log").is_file())
+
+    def test_run_batch_probe_edge_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            with self.assertRaises(ValueError):
+                run_batch_probe([], "export_only", out_dir=tmp_dir / "out")
+            with self.assertRaises(FileNotFoundError):
+                run_batch_probe([tmp_dir / "does_not_exist.py"], "export_only", out_dir=tmp_dir / "out")
+
+    def test_cli_probe_batch_export_only_and_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            s1 = self._write_dummy_ok_script(tmp_dir / "p1.py", exp_id="exp-1")
+            s2 = self._write_dummy_fail_script(tmp_dir / "p2.py")
+
+            export_dir = tmp_dir / "cli_export"
+            with patch.object(
+                sys,
+                "argv",
+                [
+                    "main.py",
+                    "--probe-batch", str(s1), str(s2),
+                    "--probe-backend", "export_only",
+                    "--probe-out", str(export_dir),
+                    "--parallel-single-gpu",
+                ],
+            ):
+                main()
+            self.assertTrue((export_dir / "run_batch_probe.py").is_file())
+            self.assertTrue((export_dir / "README_RUN.md").is_file())
+            exported = json.loads((export_dir / "batch_probe_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(exported["status"], "exported")
+
+            local_dir = tmp_dir / "cli_local"
+            with patch.object(
+                sys,
+                "argv",
+                [
+                    "main.py",
+                    "--probe-batch", str(s1), str(s2),
+                    "--probe-backend", "local",
+                    "--probe-out", str(local_dir),
+                ],
+            ):
+                main()
+            raw_local = json.loads((local_dir / "batch_probe_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(raw_local["jobs"]), 2)
+            statuses = {j["script"]: j["status"] for j in raw_local["jobs"]}
+            self.assertEqual(statuses["p1.py"], "ok")
+            self.assertEqual(statuses["p2.py"], "error")
