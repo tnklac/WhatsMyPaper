@@ -91,12 +91,65 @@ def main():
         "--plan-analysis", type=Path, nargs="+", metavar="REPORT",
         help="Shortlist experiments from saved analysis reports with contribution links.",
     )
+    analysis_mode.add_argument(
+        "--probe", type=Path, metavar="SCRIPT",
+        help="Run or export a workload probe script.",
+    )
+    analysis_mode.add_argument(
+        "--import-probe", type=Path, metavar="PROBE_JSON",
+        help="Merge a saved workload probe JSON into an analysis report (requires --into).",
+    )
+    parser.add_argument(
+        "--probe-backend", choices=("kaggle", "local", "export_only"), default="export_only",
+        help="Workload probe backend (default: export_only).",
+    )
+    parser.add_argument("--kaggle-user", help="Kaggle username for the kaggle probe backend.")
+    parser.add_argument("--kaggle-slug", help="Kaggle kernel slug (or user/slug) for the kaggle probe backend.")
+    parser.add_argument("--kaggle-token", help="Optional Kaggle API token (prefer KAGGLE_API_TOKEN or KAGGLE_API_KEY env).")
+    parser.add_argument(
+        "--probe-out", type=Path, default=Path("probe_output"), metavar="DIR",
+        help="Output directory for workload probe artifacts (default: probe_output).",
+    )
+    parser.add_argument("--into", type=Path, metavar="REPORT_JSON", help="Target analysis report JSON for --import-probe.")
     parser.add_argument(
         "--resume", action="store_true",
         help="With --analyze-manifest, skip papers whose analysis JSON already exists.",
     )
     parser.add_argument("--output-dir", type=Path, default=PDF_RUNS_DIR, help="Directory for Docling outputs.")
     args = parser.parse_args()
+
+    if args.probe is not None:
+        from nodes.workload_probe_node import run_probe
+        from tools.kaggle_mcp import KaggleMCPError
+
+        try:
+            probe = run_probe(
+                args.probe,
+                args.probe_backend,
+                out_dir=args.probe_out,
+                kaggle_user=args.kaggle_user,
+                slug=args.kaggle_slug,
+                token=args.kaggle_token,
+            )
+        except (OSError, ValueError, KaggleMCPError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(probe, ensure_ascii=False, indent=2))
+        return
+
+    if args.import_probe is not None:
+        if args.into is None:
+            parser.error("--import-probe requires --into REPORT_JSON")
+        from nodes.workload_probe_node import apply_probe_to_report
+
+        try:
+            probe = json.loads(args.import_probe.read_text(encoding="utf-8"))
+            report = json.loads(args.into.read_text(encoding="utf-8"))
+            updated = apply_probe_to_report(report, probe)
+            args.into.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps({"updated_report": str(args.into), "probe_status": probe.get("status")}, indent=2))
+        return
 
     if args.plan_analysis is not None:
         from nodes.reproduction_plan_node import reproduction_plan, rerank_plans

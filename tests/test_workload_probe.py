@@ -1,0 +1,307 @@
+"""Offline unit tests for tools.kaggle_mcp, nodes.workload_probe_node, and CLI probe flags."""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from main import main
+from nodes.reproduction_plan_node import reproduction_plan, rerank_plans
+from nodes.workload_probe_node import apply_probe_to_report, normalize_probe, run_probe
+from tools import kaggle_mcp
+
+
+def _fake_http_response(body: str | bytes):
+    resp = MagicMock()
+    resp.read.return_value = body.encode("utf-8") if isinstance(body, str) else body
+    resp.__enter__.return_value = resp
+    resp.__exit__.return_value = False
+    return resp
+
+
+class TestKaggleMCP(unittest.TestCase):
+    def test_resolve_token_order_and_missing(self):
+        with patch("tools.kaggle_mcp.load_dotenv"):
+            with patch.dict("os.environ", {"KAGGLE_API_TOKEN": "tok_env", "KAGGLE_API_KEY": "key_env"}, clear=True):
+                self.assertEqual(kaggle_mcp.resolve_token("explicit_tok"), "explicit_tok")
+                self.assertEqual(kaggle_mcp.resolve_token(), "tok_env")
+            with patch.dict("os.environ", {"KAGGLE_API_KEY": "key_env"}, clear=True):
+                self.assertEqual(kaggle_mcp.resolve_token(), "key_env")
+            with patch.dict("os.environ", {}, clear=True):
+                with self.assertRaises(kaggle_mcp.KaggleMCPError):
+                    kaggle_mcp.resolve_token()
+
+    def test_call_tool_parses_sse_and_handles_is_error(self):
+        sse_ok = 'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"status\\": \\"COMPLETE\\"}"}],"isError":false}}\n\n'
+        with patch("tools.kaggle_mcp.resolve_token", return_value="KGAT_secret"):
+            with patch("tools.kaggle_mcp.urlopen", return_value=_fake_http_response(sse_ok)) as mock_open:
+                res = kaggle_mcp.session_status("user1", "slug1")
+        self.assertEqual(res, {"status": "COMPLETE"})
+        req = mock_open.call_args.args[0]
+        self.assertEqual(req.get_header("Authorization"), "Bearer KGAT_secret")
+
+        sse_err = 'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"bad slug"}],"isError":true}}\n'
+        with patch("tools.kaggle_mcp.resolve_token", return_value="KGAT_secret"):
+            with patch("tools.kaggle_mcp.urlopen", return_value=_fake_http_response(sse_err)):
+                with self.assertRaises(kaggle_mcp.KaggleMCPError) as ctx:
+                    kaggle_mcp.session_status("user1", "bad")
+        self.assertNotIn("KGAT_secret", str(ctx.exception))
+        self.assertIn("bad slug", str(ctx.exception))
+
+    def test_download_writes_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "sub" / "out.json"
+            with patch("tools.kaggle_mcp.urlopen", return_value=_fake_http_response(b'{"ok": true}')):
+                out = kaggle_mcp.download("https://storage.example/signed", dest)
+            self.assertEqual(out, dest)
+            self.assertEqual(dest.read_text(encoding="utf-8"), '{"ok": true}')
+
+    def test_save_notebook_request_fields(self):
+        sse_ok = 'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"id\\": 42}"}],"isError":false}}\n'
+        with patch("tools.kaggle_mcp.resolve_token", return_value="KGAT_secret"):
+            with patch("tools.kaggle_mcp.urlopen", return_value=_fake_http_response(sse_ok)) as mock_open:
+                res = kaggle_mcp.save_notebook("u/slug", "Title", "print(1)")
+        self.assertEqual(res, {"id": 42})
+        req = mock_open.call_args.args[0]
+        sent = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(sent["params"]["name"], "save_notebook")
+        nb_req = sent["params"]["arguments"]["request"]
+        self.assertIs(nb_req["enableGpuNullable"], True)
+        self.assertIs(nb_req["enableInternetNullable"], True)
+        self.assertEqual(nb_req["machineShapeNullable"], "NvidiaTeslaT4")
+
+
+class TestWorkloadProbeNode(unittest.TestCase):
+    def _sample_raw_report(self, *, status="ok", peak_smi=3855, gpu_name="Tesla T4", gpu_count=2):
+        return {
+            "paper_id": "https://openalex.org/W4400601262",
+            "proposal_id": "contribution-4-proposal-1",
+            "environment": {
+                "gpu_count": gpu_count,
+                "gpus": [{"index": i, "name": gpu_name, "total_vram_mb": 14911.7} for i in range(gpu_count)],
+            },
+            "settings_provenance": {"pilot_chosen": {"batch_size": 32}},
+            "arms": [
+                {
+                    "arm": "lora",
+                    "status": status,
+                    "mean_sec_per_step": 0.4894,
+                    "estimated_10_epoch_minutes": 22.32,
+                    "peak_vram_allocated_mb_per_gpu": {"cuda:0": 3261.0},
+                    "nvidia_smi_peak_mb_per_gpu": {"cuda:0": {"name": gpu_name, "peak_used_mb": peak_smi}},
+                },
+                {
+                    "arm": "rosa",
+                    "status": status,
+                    "mean_sec_per_step": 0.4991,
+                    "estimated_10_epoch_minutes": 22.56,
+                    "peak_vram_allocated_mb_per_gpu": {"cuda:0": 3268.3},
+                    "nvidia_smi_peak_mb_per_gpu": {"cuda:0": {"name": gpu_name, "peak_used_mb": peak_smi}},
+                },
+            ],
+        }
+
+    def test_normalize_probe_fits_and_oom(self):
+        fits = normalize_probe(self._sample_raw_report(), backend="kaggle", source="u/s")
+        self.assertEqual(fits["status"], "fits")
+        self.assertEqual(fits["peak_vram_mb_per_gpu"], 3855.0)
+        self.assertEqual(fits["sec_per_step"], 0.4991)
+        self.assertEqual(fits["estimated_full_minutes"], 22.56)
+        self.assertEqual(fits["measured_hardware"]["gpu_count"], 2)
+
+        oom = normalize_probe(self._sample_raw_report(status="oom", peak_smi=16500), backend="local")
+        self.assertEqual(oom["status"], "oom")
+
+    def test_normalize_probe_on_actual_rosa_pilot_report(self):
+        report_path = Path(__file__).resolve().parents[1] / "experiments" / "rosa_pilot" / "kaggle_output_v3" / "rosa_pilot_report.json"
+        raw = json.loads(report_path.read_text(encoding="utf-8"))
+        probe = normalize_probe(raw, backend="kaggle", source="cymeu4l0t/rosa-vs-lora-cola-t4x2-pilot")
+        self.assertEqual(probe["status"], "fits")
+        self.assertAlmostEqual(probe["peak_vram_mb_per_gpu"], 3855.0, places=1)
+        self.assertEqual(probe["measured_hardware"]["gpu_count"], 2)
+
+    def test_run_probe_export_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            script = tmp_dir / "pilot.py"
+            script.write_text("print('hi')\n", encoding="utf-8")
+            out_dir = tmp_dir / "out"
+            probe = run_probe(script, "export_only", out_dir=out_dir)
+            self.assertEqual(probe["status"], "exported")
+            self.assertTrue((out_dir / "pilot.py").is_file())
+            self.assertTrue((out_dir / "README_RUN.md").is_file())
+            self.assertTrue((out_dir / "workload_probe.json").is_file())
+
+    def test_run_probe_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            script = tmp_dir / "pilot.py"
+            script.write_text("pass\n", encoding="utf-8")
+            out_dir = tmp_dir / "out"
+            raw = self._sample_raw_report()
+
+            def fake_run(cmd, capture_output, text, timeout):
+                Path(cmd[cmd.index("--output-dir") + 1], "rosa_pilot_report.json").write_text(
+                    json.dumps(raw), encoding="utf-8"
+                )
+                return MagicMock(returncode=0, stdout="ok\n", stderr="")
+
+            with patch("nodes.workload_probe_node.subprocess.run", side_effect=fake_run):
+                probe = run_probe(script, "local", out_dir=out_dir)
+            self.assertEqual(probe["status"], "fits")
+            self.assertEqual(probe["backend"], "local")
+            self.assertTrue((out_dir / "workload_probe.json").is_file())
+
+    def test_run_probe_local_with_real_dummy_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            script = tmp_dir / "dummy_pilot.py"
+            script.write_text(
+                "import argparse, json\n"
+                "from pathlib import Path\n"
+                "p = argparse.ArgumentParser()\n"
+                "p.add_argument('--output-dir', required=True)\n"
+                "args = p.parse_args()\n"
+                "Path(args.output_dir, 'dummy_report.json').write_text(json.dumps({\n"
+                "    'paper_id': 'W1', 'experiment_id': 'exp-1',\n"
+                "    'arms': [{'arm': 'a', 'status': 'ok', 'mean_sec_per_step': 0.25,\n"
+                "              'estimated_10_epoch_minutes': 5.0,\n"
+                "              'nvidia_smi_peak_mb_per_gpu': {'cuda:0': {'peak_used_mb': 1024}}}]\n"
+                "}))\n",
+                encoding="utf-8",
+            )
+            out_dir = tmp_dir / "out"
+            probe = run_probe(script, "local", out_dir=out_dir)
+            self.assertEqual(probe["status"], "fits")
+            self.assertEqual(probe["backend"], "local")
+            self.assertEqual(probe["peak_vram_mb_per_gpu"], 1024.0)
+            self.assertTrue((out_dir / "workload_probe.json").is_file())
+
+    def test_run_probe_kaggle_polls_and_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            script = tmp_dir / "run_rosa_pilot.py"
+            script.write_text("print('pilot')\n", encoding="utf-8")
+            out_dir = tmp_dir / "k_out"
+            raw = self._sample_raw_report()
+
+            def fake_download(url, dest):
+                Path(dest).write_text(json.dumps(raw), encoding="utf-8")
+                return Path(dest)
+
+            with patch("tools.kaggle_mcp.save_notebook", return_value={"id": 1}) as m_save, \
+                 patch("tools.kaggle_mcp.session_status", side_effect=[{"status": "RUNNING"}, {"status": "COMPLETE"}]), \
+                 patch("tools.kaggle_mcp.session_output", return_value={
+                     "log": '{"stream_name":"stdout","data":"done"}\n',
+                     "files": [{"url": "https://signed/r.json", "file_name": "rosa_pilot_report.json"}],
+                 }), \
+                 patch("tools.kaggle_mcp.download", side_effect=fake_download), \
+                 patch("nodes.workload_probe_node.time.sleep"):
+                probe = run_probe(script, "kaggle", out_dir=out_dir, kaggle_user="u1", slug="s1", poll_sec=1)
+
+            m_save.assert_called_once()
+            self.assertEqual(probe["status"], "fits")
+            self.assertEqual(probe["source"], "u1/s1")
+            self.assertTrue((out_dir / "s1.log").is_file())
+            self.assertTrue((out_dir / "workload_probe.json").is_file())
+
+    def test_apply_probe_to_report_and_rerank(self):
+        report_a = {
+            "paper_id": "W4400601262",
+            "title": "ROSA",
+            "experiments": [{
+                "id": "experiment-4",
+                "experiment": "ROSA vs LoRA",
+                "importance": "main",
+                "required_runs": ["rosa", "lora"],
+                "reproduction_scope": {"original_setup": "x", "reduced_setup": None, "claim_retained": None},
+                "hardware_fit": [{"hardware": "NVIDIA T4", "status": "unknown", "bottleneck": "Not documented"}],
+                "estimated_runtime": [{"hardware": "NVIDIA T4", "hours": None, "confidence": "unknown", "basis": "None"}],
+                "artifacts": [{"kind": "code", "location": "https://github.com/rosa-paper/rosa", "access_verified": True}],
+                "missing_information": [],
+            }],
+            "contributions": [{
+                "id": "contribution-4",
+                "claim": "ROSA beats LoRA",
+                "sources": ["Table 2"],
+                "evidence": [{"kind": "table", "source": "Table 2", "scope": "CoLA", "experiment_ids": ["experiment-4"]}],
+                "proposals": [{"id": "contribution-4-proposal-1", "experiment_id": "experiment-4"}],
+            }],
+        }
+        report_b = {
+            "paper_id": "W_other",
+            "title": "Other",
+            "experiments": [{
+                "id": "experiment-1",
+                "experiment": "Other exp",
+                "importance": "main",
+                "required_runs": ["r1"],
+                "reproduction_scope": {"original_setup": "y", "reduced_setup": None, "claim_retained": None},
+                "hardware_fit": [{"hardware": "NVIDIA T4", "status": "likely_fits", "bottleneck": "ok"}],
+                "estimated_runtime": [],
+                "artifacts": [{"kind": "code", "location": "https://github.com/o/r", "access_verified": True}],
+                "missing_information": [],
+            }],
+            "contributions": [{
+                "id": "c1",
+                "claim": "Other claim",
+                "sources": ["Table 1"],
+                "evidence": [{"kind": "table", "source": "Table 1", "scope": "all", "experiment_ids": ["experiment-1"]}],
+            }],
+        }
+        probe = normalize_probe(
+            self._sample_raw_report(gpu_name="NVIDIA A100", gpu_count=1),
+            backend="kaggle",
+            source="u1/s1",
+        )
+        updated_a = apply_probe_to_report(report_a, probe)
+        exp = updated_a["experiments"][0]
+        self.assertEqual(exp["hardware_fit"][0]["status"], "fits")
+        self.assertIn("3855.0 MB/GPU", exp["hardware_fit"][0]["bottleneck"])
+        self.assertEqual(exp["estimated_runtime"][0]["confidence"], "measured_pilot")
+        self.assertEqual(exp["estimated_runtime"][0]["hours"], 0.38)
+        self.assertIn("measured_hardware", exp)
+
+        ranked = rerank_plans([reproduction_plan(report_b), reproduction_plan(updated_a)])
+        self.assertEqual(ranked[0]["paper_id"], "W4400601262")
+        self.assertEqual(ranked[0]["best_hardware_fit"], "fits")
+
+        oom_probe = normalize_probe(self._sample_raw_report(status="oom", peak_smi=16500), backend="local")
+        updated_oom = apply_probe_to_report(report_a, oom_probe)
+        self.assertEqual(updated_oom["experiments"][0]["hardware_fit"][0]["status"], "does_not_fit")
+        self.assertEqual(updated_oom["experiments"][0]["estimated_runtime"][0]["confidence"], "measured_pilot")
+
+
+class TestMainProbeCLI(unittest.TestCase):
+    def test_cli_probe_export_only_and_import_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            script = tmp_dir / "pilot.py"
+            script.write_text("print('ok')\n", encoding="utf-8")
+            out_dir = tmp_dir / "out"
+
+            with patch.object(sys, "argv", ["main.py", "--probe", str(script), "--probe-out", str(out_dir)]):
+                main()
+            self.assertTrue((out_dir / "workload_probe.json").is_file())
+
+            report_path = tmp_dir / "report.json"
+            report_path.write_text(json.dumps({
+                "paper_id": "W1",
+                "experiments": [{"id": "exp-1", "hardware_fit": [], "estimated_runtime": []}],
+            }), encoding="utf-8")
+            probe_path = tmp_dir / "probe.json"
+            probe_path.write_text(json.dumps({
+                "backend": "local",
+                "experiment_id": "exp-1",
+                "status": "fits",
+                "peak_vram_mb_per_gpu": 2048.0,
+                "estimated_full_minutes": 12.0,
+            }), encoding="utf-8")
+
+            with patch.object(sys, "argv", ["main.py", "--import-probe", str(probe_path), "--into", str(report_path)]):
+                main()
+            updated = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated["experiments"][0]["hardware_fit"][0]["status"], "fits")
+            self.assertEqual(updated["experiments"][0]["estimated_runtime"][0]["confidence"], "measured_pilot")
