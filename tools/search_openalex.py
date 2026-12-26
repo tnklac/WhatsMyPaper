@@ -58,15 +58,17 @@ def get_openalex_json(endpoint, **params):
     system_ca = Path("/etc/ssl/certs/ca-certificates.crt")
     if not os.getenv("SSL_CERT_FILE") and system_ca.is_file():
         context.load_verify_locations(cafile=str(system_ca))
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with urlopen(url, timeout=30, context=context) as response:
                 return json.load(response)
         except HTTPError as exc:
-            if attempt or exc.code != 429:
+            if attempt == 2 or exc.code != 429:
                 raise
             delay = retry_after_seconds(exc)
-            if delay is None or delay > 30:
+            if delay is None:
+                delay = 1.5 * (attempt + 1)
+            elif delay > 30:
                 raise
             exc.close()
             sleep(delay)
@@ -101,12 +103,20 @@ REVIEW_TITLE = re.compile(
     r"\b(?:a|an)\s+(?:(?:systematic|comprehensive|critical|scoping|narrative)\s+)?"
     r"(?:literature\s+)?(?:survey|review)\b(?:\s+(?:of|on|from|about|for|and)\b|\s*(?:[:—–-]|$))"
     r"|\b(?:systematic(?:\s+literature)?|comprehensive|scoping|narrative|critical)\s+(?:review|survey)\b"
-    r"|\bsystematic\s+mapping\s+study\b",
+    r"|\bsystematic\s+mapping\s+study\b"
+    r"|\b(?:a\s+)?roadmap\s+(?:on|for|to)\b"
+    r"|\b(?:a\s+)?tutorial\b(?:\s*(?:[:—–-]|$)|\s+(?:on|for)\b)",
     re.IGNORECASE,
 )
 
 CODE_SIGNAL = re.compile(
     r"github\.com|gitlab\.com|huggingface\.co|\bcode\s+(?:is\s+)?available\b",
+    re.IGNORECASE,
+)
+
+CODE_URL_RE = re.compile(
+    r"(?<![\w.-])(?:https?://)?(?:www\.)?"
+    r"(github\.com|gitlab\.com|huggingface\.co)/([^\s<>\"'{}]+)",
     re.IGNORECASE,
 )
 
@@ -118,17 +128,56 @@ def decode_abstract(inverted_index: dict | None) -> str | None:
     return " ".join(word for _, word in words) or None
 
 
-def semantic_results(semantic_query: str, limit: int, select: str, filters: list[str]):
+def extract_code_urls(text: str | None) -> list[str]:
+    """Extract normalized https:// code repository URLs from text."""
+    if not text:
+        return []
+    urls: list[str] = []
+    seen: set[str] = set()
+    for match in CODE_URL_RE.finditer(text):
+        host = match.group(1).lower()
+        path = match.group(2).rstrip(".,);:]'\"/")
+        parts = [part for part in path.split("/") if part]
+        if len(parts) < 2:
+            continue
+        url = f"https://{host}/{'/'.join(parts)}"
+        if url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def _work_code_urls(work: dict) -> list[str]:
+    return extract_code_urls(decode_abstract(work.get("abstract_inverted_index")))
+
+
+def _is_eligible_work(work: dict, require_code_links: bool = False) -> bool:
+    if work.get("type") == "review" or REVIEW_TITLE.search(work.get("display_name") or ""):
+        return False
+    if require_code_links and not _work_code_urls(work):
+        return False
+    return True
+
+
+def semantic_results(
+    semantic_query: str,
+    limit: int,
+    select: str,
+    filters: list[str],
+    *,
+    require_code_links: bool = False,
+):
     params = {
         "search.semantic": semantic_query[:2000],
         "select": select,
         "per_page": min(limit, 50),
     }
-    if filters:
-        params["filter"] = ",".join(filters)
+    sem_filters = [flt for flt in filters if not flt.startswith("abstract.search:")]
+    if sem_filters:
+        params["filter"] = ",".join(sem_filters)
     works = []
     for rank, work in enumerate(get_results("works", **params), start=1):
-        if work.get("type") == "review" or REVIEW_TITLE.search(work.get("display_name") or ""):
+        if not _is_eligible_work(work, require_code_links=require_code_links):
             continue
         works.append((rank, work))
     return works
@@ -146,14 +195,15 @@ def _rrf_rank_map(variants: dict[str, list[tuple[int, dict]]], k: int = 60) -> d
     }
 
 
-def research_results(limit, **params):
+def research_results(limit, *, require_code_links: bool = False, max_pages: int = 3, **params):
     """Return eligible works with their original ranks within the query."""
     page_size = min(limit * 2, 100)
     works = []
-    for page in range(1, 10_000 // page_size + 1):
+    page_cap = min(max_pages, 10_000 // page_size)
+    for page in range(1, page_cap + 1):
         matches = get_results("works", per_page=page_size, page=page, **params)
         for rank, work in enumerate(matches, start=(page - 1) * page_size + 1):
-            if work.get("type") == "review" or REVIEW_TITLE.search(work.get("display_name") or ""):
+            if not _is_eligible_work(work, require_code_links=require_code_links):
                 continue
             works.append((rank, work))
             if len(works) == limit:
@@ -170,6 +220,7 @@ def search_papers(
     resource_queries: dict[str, str] | None = None,
     semantic_query: str | None = None,
     open_access_only: bool = False,
+    require_code_links: bool = False,
     conference: str | None = None,
     journal: str | None = None,
     years: int | None = None,
@@ -210,14 +261,16 @@ def search_papers(
     current_year = date.today().year
 
     fields = "id,display_name,type,publication_year,doi,best_oa_location,primary_location,parent_works"
-    if include_abstract:
+    if include_abstract or require_code_links:
         fields += ",abstract_inverted_index"
     params = {"select": fields}
     if query is not None:
         query = query.strip()
         params["search"] = query
     if field_query is not None:
-        params["search.title_abstract_keywords"] = field_query
+        params["search.title_abstract_keywords"] = (
+            f"({field_query}) AND ({query})" if query is not None else field_query
+        )
 
     filters = []
     year_filter = None
@@ -245,16 +298,26 @@ def search_papers(
             filters.append(f"parent_works.id:{conference.upper()}")
         else:
             proceedings = conference_proceedings(conference, year_filter)
-            if not proceedings:
-                raise VenueLookupError(
-                    f"No proceedings found for '{conference}'. "
-                    "Use the conference name or acronym, or a verified OpenAlex ID."
+            if proceedings:
+                proceedings_ids = [work["id"].rsplit("/", 1)[-1] for work in proceedings]
+                proceedings_years = sorted({
+                    work["publication_year"] for work in proceedings if work.get("publication_year") is not None
+                })
+                filters.append(f"parent_works.id:{'|'.join(proceedings_ids)}")
+            else:
+                sources = get_results(
+                    "sources", search=conference, filter="type:conference",
+                    select="id,display_name,works_count", per_page=10,
                 )
-            proceedings_ids = [work["id"].rsplit("/", 1)[-1] for work in proceedings]
-            proceedings_years = sorted({
-                work["publication_year"] for work in proceedings if work.get("publication_year") is not None
-            })
-            filters.append(f"parent_works.id:{'|'.join(proceedings_ids)}")
+                exact = [s for s in sources if (s.get("display_name") or "").casefold() == conference.casefold()]
+                chosen = exact[0] if exact else (sources[0] if sources else None)
+                if chosen is None:
+                    raise VenueLookupError(
+                        f"No proceedings found for '{conference}'. "
+                        "Use the conference name or acronym, or a verified OpenAlex ID."
+                    )
+                source_id = chosen["id"].rsplit("/", 1)[-1]
+                filters.append(f"primary_location.source.id:{source_id}")
     elif journal is not None:
         journal = journal.strip()
         if re.fullmatch(r"S\d+", journal, re.IGNORECASE):
@@ -271,12 +334,14 @@ def search_papers(
             journal_id = matches[0]["id"].rsplit("/", 1)[-1]
         filters.append(f"primary_location.source.id:{journal_id}")
     if open_access_only:
-        filters.extend(("type:!review", "is_oa:true"))
+        filters.extend(("type:article|preprint|conference-paper", "is_oa:true"))
+    if require_code_links:
+        filters.append("abstract.search:github.com|gitlab.com|huggingface.co")
     if filters:
         params["filter"] = ",".join(filters)
 
     pool_limit = min(max(limit * 2, 10), 50) if (resource_queries or semantic_query) else limit
-    matches = research_results(pool_limit, **params)
+    matches = research_results(pool_limit, require_code_links=require_code_links, **params)
     works = [work for _, work in matches]
     retrieval_ranks: dict[str, dict[str, int]] = {}
     code_signals: dict[str, bool] = {}
@@ -285,6 +350,7 @@ def search_papers(
         for name, terms in resource_queries.items():
             lexical_variants[name] = research_results(
                 pool_limit,
+                require_code_links=require_code_links,
                 **{**params, "search": f"({query}) AND ({terms})"},
             )
         all_works: dict[str, dict] = {}
@@ -296,7 +362,13 @@ def search_papers(
 
         sem_ranks: dict[str, int] = {}
         if semantic_query:
-            sem_matches = semantic_results(semantic_query.strip(), pool_limit, fields, filters)
+            sem_matches = semantic_results(
+                semantic_query.strip(),
+                pool_limit,
+                fields,
+                filters,
+                require_code_links=require_code_links,
+            )
             for rank, work in sem_matches:
                 all_works.setdefault(work["id"], work)
                 retrieval_ranks.setdefault(work["id"], {})["semantic"] = rank
@@ -315,6 +387,8 @@ def search_papers(
                 score += 1.0 / (60 + sem_ranks[wid])
             if has_code:
                 score += 0.005
+            if (work.get("best_oa_location") or {}).get("pdf_url"):
+                score += 0.004
             return score
 
         ranked_ids = sorted(all_works, key=_hybrid_score, reverse=True)
@@ -339,6 +413,9 @@ def search_papers(
         }
         if include_abstract:
             paper["abstract"] = decode_abstract(work.get("abstract_inverted_index"))
+        code_urls = _work_code_urls(work)
+        if code_urls or require_code_links:
+            paper["code_urls"] = code_urls
         if work["id"] in retrieval_ranks:
             paper["retrieval_ranks"] = retrieval_ranks[work["id"]]
         if work["id"] in code_signals:

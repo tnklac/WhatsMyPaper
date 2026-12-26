@@ -271,11 +271,11 @@ def _resolve_saved_ref(
             parts = [p for p in cleaned.split("/") if p]
             if len(parts) >= 2:
                 user, kernel_slug = parts[0], parts[1]
-        raw_ver = save_resp.get("version_number")
-        if raw_ver is None:
-            raw_ver = save_resp.get("versionNumber")
-        if raw_ver is not None and str(raw_ver).strip():
-            version_label = str(raw_ver).strip()
+        raw_label = save_resp.get("version_label")
+        if raw_label is None:
+            raw_label = save_resp.get("versionLabel")
+        if isinstance(raw_label, str) and raw_label.strip():
+            version_label = raw_label.strip()
     return user, kernel_slug, f"{user}/{kernel_slug}", version_label
 
 

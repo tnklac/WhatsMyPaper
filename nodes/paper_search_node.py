@@ -115,6 +115,7 @@ class Paper(TypedDict):
     venue: str | None
     year: int | None
     abstract: str | None
+    code_urls: NotRequired[list[str]]
 
 
 def paper_search_node(request: PaperSearchInput) -> dict:
@@ -144,6 +145,7 @@ def paper_search_node(request: PaperSearchInput) -> dict:
         resource_queries=RESOURCE_QUERIES if request.field is not None else None,
         semantic_query=semantic_query,
         open_access_only=request.field is not None,
+        require_code_links=request.field is not None,
         conference=venue.name if venue and venue.type == "conference" else None,
         journal=venue.name if venue and venue.type == "journal" else None,
         start_year=start_year,

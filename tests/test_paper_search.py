@@ -13,6 +13,7 @@ from tools.search_openalex import (
     REVIEW_TITLE,
     SearchArgumentError,
     decode_abstract,
+    extract_code_urls,
     search_papers,
     semantic_results,
 )
@@ -55,8 +56,13 @@ class TestPaperSearchNormal(unittest.TestCase):
         self.assertEqual(kwargs["start_year"], expected_start)
         self.assertIsNone(kwargs["end_year"])
         self.assertTrue(kwargs["open_access_only"])
+        self.assertTrue(kwargs["require_code_links"])
         self.assertIn("2x NVIDIA T4 16GB", kwargs["semantic_query"])
         self.assertIn("artifacts", kwargs["resource_queries"])
+
+        with patch("nodes.paper_search_node.search_papers", return_value={"papers": []}) as mock_search:
+            paper_search_node(PaperSearchInput(query="lora", top_k=5))
+        self.assertFalse(mock_search.call_args.kwargs["require_code_links"])
 
     def test_custom_topic_is_quoted(self):
         with patch("nodes.paper_search_node.search_papers", return_value={"papers": []}) as mock_search:
@@ -76,7 +82,7 @@ class TestPaperSearchNormal(unittest.TestCase):
             if "search.semantic" in params:
                 self.assertNotIn("search", params)
                 self.assertNotIn("search.title_abstract_keywords", params)
-                self.assertIn("type:!review", params.get("filter", ""))
+                self.assertIn("type:article|preprint|conference-paper", params.get("filter", ""))
                 self.assertIn("is_oa:true", params.get("filter", ""))
                 return [w_both, w_sem_only]
             search = params.get("search", "")
@@ -113,6 +119,12 @@ class TestPaperSearchEdgeCases(unittest.TestCase):
             "PEFT for LLMs: A Critical Review and Assessment",
             "A Systematic Mapping Study of PEFT Approaches",
             "Comprehensive Survey of Vision Transformers",
+            "A Roadmap for Efficient LLMs",
+            "Roadmap on Vision-Language Models",
+            "Roadmap to General AI",
+            "A Tutorial on LoRA",
+            "Tutorial: Parameter-Efficient Fine-Tuning",
+            "LoRA: A Tutorial",
         ):
             with self.subTest(title=title):
                 self.assertIsNotNone(REVIEW_TITLE.search(title))
@@ -121,9 +133,93 @@ class TestPaperSearchEdgeCases(unittest.TestCase):
             "ROSA: Random Subspace Adaptation for Efficient Fine-Tuning",
             "Peer Review Prediction Using Transformers",
             "Review-Guided Sentiment Classification",
+            "Self-Supervised Learning Without Roadmaps",
         ):
             with self.subTest(non_review=non_review):
                 self.assertIsNone(REVIEW_TITLE.search(non_review))
+
+    def test_extract_code_urls(self):
+        self.assertEqual(extract_code_urls(None), [])
+        self.assertEqual(extract_code_urls(""), [])
+        text = (
+            "Code at (http://www.github.com/Org/Repo/), also https://github.com/Org/Repo. "
+            r"LaTeX: \href{https://github.com/PLAID-lib/plaid}{github.com/PLAID-lib/plaid}. "
+            "Weights: huggingface.co/org/model; mirror: https://gitlab.com/group/sub/repo' "
+            "Ignore https://github.com/onlyowner and https://github.com/ and https://mygithub.com/a/b."
+        )
+        self.assertEqual(
+            extract_code_urls(text),
+            [
+                "https://github.com/Org/Repo",
+                "https://github.com/PLAID-lib/plaid",
+                "https://huggingface.co/org/model",
+                "https://gitlab.com/group/sub/repo",
+            ],
+        )
+
+    def test_require_code_links_filters_and_attaches_urls(self):
+        w_no_url = _work("W1", "No Code URL", abstract_idx=_inverted("Code is available upon request."))
+        w_bare_host = _work("W2", "Bare Host", abstract_idx=_inverted("See https://github.com/onlyowner."))
+        w_valid = _work("W3", "Valid Code", abstract_idx=_inverted("Repo: https://github.com/org/repo."))
+
+        def fake_get_results(endpoint, **params):
+            self.assertIn("abstract_inverted_index", params["select"])
+            filt = params.get("filter", "")
+            self.assertIn("type:article|preprint|conference-paper", filt)
+            self.assertIn("is_oa:true", filt)
+            self.assertIn("abstract.search:github.com|gitlab.com|huggingface.co", filt)
+            return [w_no_url, w_bare_host, w_valid]
+
+        with patch("tools.search_openalex.get_results", side_effect=fake_get_results):
+            res = search_papers(
+                query='"PEFT"',
+                open_access_only=True,
+                require_code_links=True,
+                include_abstract=False,
+                limit=2,
+            )
+
+        self.assertEqual([p["id"].rsplit("/", 1)[-1] for p in res["papers"]], ["W3"])
+        self.assertEqual(res["papers"][0]["code_urls"], ["https://github.com/org/repo"])
+        self.assertNotIn("abstract", res["papers"][0])
+
+    def test_require_code_links_hybrid_and_pdf_preference(self):
+        w_no_pdf = _work(
+            "W1", "No PDF",
+            abstract_idx=_inverted("Code at https://github.com/org/nopdf"),
+            pdf_url=None,
+        )
+        w_with_pdf = _work(
+            "W2", "With PDF",
+            abstract_idx=_inverted("Code at https://huggingface.co/org/withpdf"),
+            pdf_url="https://example.com/withpdf.pdf",
+        )
+        w_no_code = _work("W3", "No Code", abstract_idx=_inverted("No repository link here."))
+
+        def fake_get_results(endpoint, **params):
+            filt = params.get("filter", "")
+            if "search.semantic" in params:
+                self.assertNotIn("abstract.search:", filt)
+                return [w_no_code, w_no_pdf, w_with_pdf]
+            self.assertIn("abstract.search:github.com|gitlab.com|huggingface.co", filt)
+            if "github.com" in params.get("search", ""):
+                return [w_no_pdf, w_with_pdf]
+            return [w_no_code, w_no_pdf, w_with_pdf]
+
+        with patch("tools.search_openalex.get_results", side_effect=fake_get_results):
+            res = search_papers(
+                query='"PEFT"',
+                resource_queries={"artifacts": '"github.com"'},
+                semantic_query="PEFT",
+                open_access_only=True,
+                require_code_links=True,
+                limit=5,
+            )
+
+        ids = [p["id"].rsplit("/", 1)[-1] for p in res["papers"]]
+        self.assertEqual(ids, ["W2", "W1"])
+        self.assertEqual(res["papers"][0]["code_urls"], ["https://huggingface.co/org/withpdf"])
+        self.assertEqual(res["papers"][1]["code_urls"], ["https://github.com/org/nopdf"])
 
     def test_code_signal_regex(self):
         self.assertIsNotNone(CODE_SIGNAL.search("See https://github.com/rosa-paper/rosa"))
@@ -220,6 +316,42 @@ class TestPaperSearchEdgeCases(unittest.TestCase):
         }
         plan = reproduction_plan(report)
         self.assertEqual(plan["suggested_experiment_ids"], ["e2"])
+
+    def test_field_query_combines_topic_in_title_abstract_keywords(self):
+        captured = []
+
+        def fake_get_results(endpoint, **params):
+            captured.append(params)
+            return []
+
+        with patch("tools.search_openalex.get_results", side_effect=fake_get_results):
+            search_papers(
+                query='"classification" AND "machine learning"',
+                field_query='"machine learning" OR "statistical learning"',
+                limit=5,
+            )
+
+        self.assertEqual(
+            captured[0]["search.title_abstract_keywords"],
+            '("machine learning" OR "statistical learning") AND ("classification" AND "machine learning")',
+        )
+
+    def test_conference_falls_back_to_source_lookup(self):
+        captured_filters = []
+
+        def fake_get_results(endpoint, **params):
+            if endpoint == "sources":
+                return [{"id": "https://openalex.org/S4306419644", "display_name": "International Conference on Machine Learning", "works_count": 21735}]
+            captured_filters.append(params.get("filter", ""))
+            return []
+
+        with (
+            patch("tools.search_openalex.conference_proceedings", return_value=[]),
+            patch("tools.search_openalex.get_results", side_effect=fake_get_results),
+        ):
+            search_papers(query="classification", conference="ICML", limit=5)
+
+        self.assertIn("primary_location.source.id:S4306419644", captured_filters[0])
 
 
 if __name__ == "__main__":

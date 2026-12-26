@@ -293,8 +293,8 @@ class TestWorkloadProbeNode(unittest.TestCase):
                  patch("tools.kaggle_mcp.download", side_effect=fake_download):
                 probe = run_probe(script, "kaggle", out_dir=out_dir, kaggle_user="u1", slug="requested-slug", poll_sec=1)
 
-            m_status.assert_called_once_with("cymeu4l0t", "actual-slug", version_label="2", token=None)
-            m_output.assert_called_once_with("cymeu4l0t", "actual-slug", version_label="2", token=None)
+            m_status.assert_called_once_with("cymeu4l0t", "actual-slug", version_label=None, token=None)
+            m_output.assert_called_once_with("cymeu4l0t", "actual-slug", version_label=None, token=None)
             self.assertEqual(probe["source"], "cymeu4l0t/actual-slug")
             self.assertEqual(probe["status"], "fits")
 
@@ -617,7 +617,7 @@ class TestBatchWorkloadProbe(unittest.TestCase):
                 Path(dest).write_text(json.dumps(raw_batch), encoding="utf-8")
                 return Path(dest)
 
-            with patch("tools.kaggle_mcp.save_notebook", return_value={"ref": "/code/cymeu4l0t/actual-batch-slug", "version_number": 4}), \
+            with patch("tools.kaggle_mcp.save_notebook", return_value={"ref": "/code/cymeu4l0t/actual-batch-slug", "version_number": 4, "versionLabel": "v4-custom"}), \
                  patch("tools.kaggle_mcp.session_status", return_value={"status": "COMPLETE"}) as m_status, \
                  patch("tools.kaggle_mcp.session_output", return_value={
                      "log": "batch done\n",
@@ -633,8 +633,8 @@ class TestBatchWorkloadProbe(unittest.TestCase):
                     poll_sec=1,
                 )
 
-            m_status.assert_called_once_with("cymeu4l0t", "actual-batch-slug", version_label="4", token=None)
-            m_output.assert_called_once_with("cymeu4l0t", "actual-batch-slug", version_label="4", token=None)
+            m_status.assert_called_once_with("cymeu4l0t", "actual-batch-slug", version_label="v4-custom", token=None)
+            m_output.assert_called_once_with("cymeu4l0t", "actual-batch-slug", version_label="v4-custom", token=None)
             self.assertEqual(res["source"], "cymeu4l0t/actual-batch-slug")
             self.assertEqual(res["results"][0]["status"], "fits")
 
