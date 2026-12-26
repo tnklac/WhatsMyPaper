@@ -107,6 +107,14 @@ def main():
         "--generate-probe", type=Path, metavar="REPORT_JSON",
         help="Generate a workload probe script from a saved analysis report.",
     )
+    analysis_mode.add_argument(
+        "--list-experiments", type=Path, metavar="REPORT_JSON",
+        help="List candidate experiments from a saved analysis report.",
+    )
+    analysis_mode.add_argument(
+        "--build-experiments", type=Path, metavar="REPORT_JSON",
+        help="Build (and optionally run) a subset of experiments from a saved analysis report.",
+    )
     parser.add_argument(
         "--probe-backend", choices=("kaggle", "local", "export_only"), default="export_only",
         help="Workload probe backend (default: export_only).",
@@ -124,6 +132,22 @@ def main():
     )
     parser.add_argument("--into", type=Path, metavar="REPORT_JSON", help="Target analysis report JSON for --import-probe.")
     parser.add_argument("--experiment-id", help="Target experiment ID for --generate-probe.")
+    parser.add_argument(
+        "--experiment-ids", nargs="+", metavar="EXP_ID",
+        help="Ordered subset of experiment IDs to build and run.",
+    )
+    parser.add_argument(
+        "--optimize-order", action="store_true",
+        help="Optimize parallel job order by estimated duration (LPT) instead of strict input order.",
+    )
+    parser.add_argument(
+        "--max-parallel-gpus", type=int, default=2,
+        help="Max GPUs to use in parallel in run_experiments.py (default: 2).",
+    )
+    parser.add_argument(
+        "--experiments-out", type=Path, default=Path("experiments_bundle"), metavar="DIR",
+        help="Output directory for experiment scripts and unified runner.",
+    )
     parser.add_argument("--probe-epochs", type=int, default=1, help="Epochs for --generate-probe (default: 1).")
     parser.add_argument("--probe-max-steps", type=int, default=20, help="Max steps per arm for --generate-probe (default: 20).")
     parser.add_argument(
@@ -203,6 +227,45 @@ def main():
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             parser.exit(1, f"{exc}\n")
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+
+    if args.list_experiments is not None:
+        from nodes.experiment_runner_node import list_paper_experiments
+
+        try:
+            report = json.loads(args.list_experiments.read_text(encoding="utf-8"))
+            experiments = list_paper_experiments(report)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(experiments, ensure_ascii=False, indent=2))
+        return
+
+    if args.build_experiments is not None:
+        from nodes.experiment_runner_node import build_paper_experiment_bundle, run_experiment_bundle
+        from tools.kaggle_mcp import KaggleMCPError
+
+        try:
+            report = json.loads(args.build_experiments.read_text(encoding="utf-8"))
+            manifest = build_paper_experiment_bundle(
+                report,
+                experiment_ids=args.experiment_ids,
+                out_dir=args.experiments_out,
+                max_parallel_gpus=args.max_parallel_gpus,
+                optimize_order=args.optimize_order,
+            )
+            payload = {"manifest": manifest}
+            if args.probe_backend in ("local", "kaggle"):
+                payload["execution"] = run_experiment_bundle(
+                    manifest["runner_script"],
+                    args.probe_backend,
+                    out_dir=args.experiments_out,
+                    kaggle_user=args.kaggle_user,
+                    slug=args.kaggle_slug,
+                    token=args.kaggle_token,
+                )
+        except (OSError, ValueError, json.JSONDecodeError, KaggleMCPError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
 
     if args.plan_analysis is not None:
