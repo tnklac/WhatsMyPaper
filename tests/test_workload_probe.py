@@ -79,6 +79,30 @@ class TestKaggleMCP(unittest.TestCase):
         self.assertIs(nb_req["enableInternetNullable"], True)
         self.assertEqual(nb_req["machineShapeNullable"], "NvidiaTeslaT4")
 
+    def test_session_status_and_output_version_label(self):
+        with patch("tools.kaggle_mcp.call_tool", return_value={}) as m_call:
+            kaggle_mcp.session_status("u1", "s1")
+            kaggle_mcp.session_status("u1", "s1", version_label="3")
+            kaggle_mcp.session_output("u1", "s1")
+            kaggle_mcp.session_output("u1", "s1", version_label="3")
+
+        self.assertEqual(
+            m_call.call_args_list[0].args[:2],
+            ("get_notebook_session_status", {"userName": "u1", "kernelSlug": "s1"}),
+        )
+        self.assertEqual(
+            m_call.call_args_list[1].args[:2],
+            ("get_notebook_session_status", {"userName": "u1", "kernelSlug": "s1", "versionLabelNullable": "3"}),
+        )
+        self.assertEqual(
+            m_call.call_args_list[2].args[:2],
+            ("list_notebook_session_output", {"userName": "u1", "kernelSlug": "s1"}),
+        )
+        self.assertEqual(
+            m_call.call_args_list[3].args[:2],
+            ("list_notebook_session_output", {"userName": "u1", "kernelSlug": "s1", "versionLabelNullable": "3"}),
+        )
+
 
 class TestWorkloadProbeNode(unittest.TestCase):
     def _sample_raw_report(self, *, status="ok", peak_smi=3855, gpu_name="Tesla T4", gpu_count=2):
@@ -247,6 +271,51 @@ class TestWorkloadProbeNode(unittest.TestCase):
             self.assertEqual(probe["source"], "u1/s1")
             self.assertTrue((out_dir / "s1.log").is_file())
             self.assertTrue((out_dir / "workload_probe.json").is_file())
+
+    def test_run_probe_kaggle_pins_ref_and_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            script = tmp_dir / "run_probe.py"
+            script.write_text("print('pilot')\n", encoding="utf-8")
+            out_dir = tmp_dir / "k_out"
+            raw = self._sample_raw_report()
+
+            def fake_download(url, dest):
+                Path(dest).write_text(json.dumps(raw), encoding="utf-8")
+                return Path(dest)
+
+            with patch("tools.kaggle_mcp.save_notebook", return_value={"ref": "/code/cymeu4l0t/actual-slug", "version_number": 2}), \
+                 patch("tools.kaggle_mcp.session_status", return_value={"status": "COMPLETE"}) as m_status, \
+                 patch("tools.kaggle_mcp.session_output", return_value={
+                     "log": "",
+                     "files": [{"url": "https://signed/r.json", "file_name": "probe_report.json"}],
+                 }) as m_output, \
+                 patch("tools.kaggle_mcp.download", side_effect=fake_download):
+                probe = run_probe(script, "kaggle", out_dir=out_dir, kaggle_user="u1", slug="requested-slug", poll_sec=1)
+
+            m_status.assert_called_once_with("cymeu4l0t", "actual-slug", version_label="2", token=None)
+            m_output.assert_called_once_with("cymeu4l0t", "actual-slug", version_label="2", token=None)
+            self.assertEqual(probe["source"], "cymeu4l0t/actual-slug")
+            self.assertEqual(probe["status"], "fits")
+
+    def test_run_probe_kaggle_ignores_stale_report_on_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            script = tmp_dir / "run_probe.py"
+            script.write_text("print('pilot')\n", encoding="utf-8")
+            out_dir = tmp_dir / "k_out"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "probe_report.json").write_text(json.dumps(self._sample_raw_report()), encoding="utf-8")
+
+            with patch("tools.kaggle_mcp.save_notebook", return_value={"ref": "/code/u1/s1", "version_number": 5}), \
+                 patch("tools.kaggle_mcp.session_status", return_value={"status": "ERROR"}), \
+                 patch("tools.kaggle_mcp.session_output", return_value={
+                     "log": "ModuleNotFoundError: No module named 'missing_pkg'",
+                     "files": [],
+                 }):
+                probe = run_probe(script, "kaggle", out_dir=out_dir, kaggle_user="u1", slug="s1", poll_sec=1)
+
+            self.assertEqual(probe["status"], "env_error")
 
     def test_apply_probe_to_report_and_rerank(self):
         report_a = {
@@ -519,6 +588,55 @@ class TestBatchWorkloadProbe(unittest.TestCase):
             self.assertEqual(res["results"][0]["status"], "fits")
             self.assertEqual(res["results"][1]["status"], "error")
             self.assertTrue((out_dir / "batch-slug.log").is_file())
+
+    def test_run_batch_probe_kaggle_pins_ref_and_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            s1 = self._write_dummy_ok_script(tmp_dir / "s1.py", exp_id="exp-1")
+            out_dir = tmp_dir / "kaggle_out"
+            raw_batch = {
+                "jobs": [{
+                    "job_id": "job_0_s1",
+                    "script": "s1.py",
+                    "status": "ok",
+                    "raw_report": {
+                        "paper_id": "W1",
+                        "experiment_id": "exp-1",
+                        "arms": [{
+                            "arm": "a",
+                            "status": "ok",
+                            "mean_sec_per_step": 0.5,
+                            "estimated_10_epoch_minutes": 10.0,
+                            "nvidia_smi_peak_mb_per_gpu": {"cuda:0": {"peak_used_mb": 2048}},
+                        }],
+                    },
+                }]
+            }
+
+            def fake_download(url, dest):
+                Path(dest).write_text(json.dumps(raw_batch), encoding="utf-8")
+                return Path(dest)
+
+            with patch("tools.kaggle_mcp.save_notebook", return_value={"ref": "/code/cymeu4l0t/actual-batch-slug", "version_number": 4}), \
+                 patch("tools.kaggle_mcp.session_status", return_value={"status": "COMPLETE"}) as m_status, \
+                 patch("tools.kaggle_mcp.session_output", return_value={
+                     "log": "batch done\n",
+                     "files": [{"url": "https://signed/batch_probe_report.json", "file_name": "batch_probe_report.json"}],
+                 }) as m_output, \
+                 patch("tools.kaggle_mcp.download", side_effect=fake_download):
+                res = run_batch_probe(
+                    [s1],
+                    "kaggle",
+                    out_dir=out_dir,
+                    kaggle_user="u1",
+                    slug="requested-batch",
+                    poll_sec=1,
+                )
+
+            m_status.assert_called_once_with("cymeu4l0t", "actual-batch-slug", version_label="4", token=None)
+            m_output.assert_called_once_with("cymeu4l0t", "actual-batch-slug", version_label="4", token=None)
+            self.assertEqual(res["source"], "cymeu4l0t/actual-batch-slug")
+            self.assertEqual(res["results"][0]["status"], "fits")
 
     def test_run_batch_probe_edge_cases(self):
         with tempfile.TemporaryDirectory() as tmp:

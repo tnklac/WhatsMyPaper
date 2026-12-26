@@ -222,10 +222,10 @@ You are an expert ML systems engineer generating a self-contained Python workloa
 
 Requirements for `script`:
 1. Self-contained single Python file using `argparse` with `--output-dir` (Path, required or defaulted to `./probe_output`).
-2. Before importing `transformers`, `peft`, or `datasets`, install a Kaggle `torchvision.io.VideoReader` shim so broken torchvision video extensions never crash imports.
+2. Before importing `transformers`, `peft`, or `datasets`, install a Kaggle `torchvision.io.VideoReader` shim so broken torchvision video extensions never crash imports. When importing `peft` without `torchao` quantization, disable incompatible `torchao` availability checks (`peft.import_utils.is_torchao_available = lambda: False` and `peft.tuners.lora.torchao.is_torchao_available = lambda: False`) to avoid Kaggle's preinstalled `torchao 0.10.0` `ImportError`.
 3. Clone the upstream GitHub repo into `/tmp/<repo>` if not already present (via `subprocess.run(["git", "clone", "--depth", "1", ...])`) and add it to `sys.path`.
 4. Disable Weights & Biases (`os.environ["WANDB_DISABLED"] = "true"`, `os.environ["WANDB_MODE"] = "disabled"`).
-5. Use `fp16` AMP (`torch.float16`), NEVER `bf16` (T4 Turing GPUs do not support native bf16).
+5. Use `fp16` AMP (`torch.float16`), NEVER `bf16` (T4 Turing GPUs do not support native bf16). When using `fp16` AMP with PyTorch `GradScaler`, always keep model master weights and all `requires_grad=True` parameters in `torch.float32` (`model = model.float()` before PEFT/optimizer) to prevent `ValueError: Attempting to unscale FP16 gradients`.
 6. Track per-GPU VRAM for each arm using `torch.cuda.reset_peak_memory_stats()`, `torch.cuda.max_memory_allocated()`, `torch.cuda.max_memory_reserved()`, and `nvidia-smi --query-gpu=memory.used --format=csv,nounits,noheader`.
 7. Measure step timing and compute `mean_sec_per_step` and `estimated_full_minutes` for each arm.
 8. Wrap each arm in `try ... except torch.cuda.OutOfMemoryError:` to record `status: "oom"` cleanly, call `torch.cuda.empty_cache()`, and continue.

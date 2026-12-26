@@ -127,20 +127,38 @@ def save_notebook(
     return call_tool("save_notebook", request, token=token)
 
 
-def session_status(user: str, slug: str, *, token: str | None = None) -> dict:
+def session_status(
+    user: str,
+    slug: str,
+    *,
+    version_label: str | None = None,
+    token: str | None = None,
+) -> dict:
     """Fetch the current session status for a Kaggle kernel."""
+    request: dict = {"userName": user, "kernelSlug": slug}
+    if version_label is not None:
+        request["versionLabelNullable"] = str(version_label)
     return call_tool(
         "get_notebook_session_status",
-        {"userName": user, "kernelSlug": slug},
+        request,
         token=token,
     )
 
 
-def session_output(user: str, slug: str, *, token: str | None = None) -> dict:
+def session_output(
+    user: str,
+    slug: str,
+    *,
+    version_label: str | None = None,
+    token: str | None = None,
+) -> dict:
     """List output files and log text for a Kaggle kernel session."""
+    request: dict = {"userName": user, "kernelSlug": slug}
+    if version_label is not None:
+        request["versionLabelNullable"] = str(version_label)
     return call_tool(
         "list_notebook_session_output",
-        {"userName": user, "kernelSlug": slug},
+        request,
         token=token,
     )
 

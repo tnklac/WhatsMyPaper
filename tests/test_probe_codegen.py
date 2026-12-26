@@ -158,6 +158,30 @@ class TestGenerateAndRepairProbeScript(unittest.TestCase):
             compile(repaired_src, str(script_file), "exec")
             self.assertEqual(repaired_src, "x = 1\nprint(x)\n")
 
+    def test_generate_probe_script_system_prompt_includes_kaggle_guards(self):
+        rosa_report = json.loads((ANALYSIS_DIR / "05-W4400601262.json").read_text(encoding="utf-8"))
+        repo_ctx = {"repo_url": "https://github.com/rosa-paper/rosa", "owner": "rosa-paper", "repo": "rosa", "files": {}, "truncated": False}
+        valid_resp = GeneratedProbeScript(
+            script="import argparse\nprint('ok')\n",
+            assumptions=[],
+            upstream_risks=[],
+        )
+        model_instance = self._mock_model_returning(valid_resp)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "probe_rosa.py"
+            with patch("nodes.probe_codegen_node.load_dotenv"):
+                with patch("nodes.probe_codegen_node.ChatGoogleGenerativeAI", return_value=model_instance):
+                    generate_probe_script(rosa_report, out_path=out_file, repo_context=repo_ctx)
+
+        messages = model_instance.with_structured_output.return_value.invoke.call_args.args[0]
+        system_role, system_prompt = messages[0]
+        self.assertEqual(system_role, "system")
+        self.assertIn("is_torchao_available", system_prompt)
+        self.assertIn("GradScaler", system_prompt)
+        self.assertIn("torch.float32", system_prompt)
+        self.assertIn("model.float()", system_prompt)
+
 
 class TestGenerateProbeCLI(unittest.TestCase):
     def test_cli_generate_probe_outputs_json(self):

@@ -151,10 +151,11 @@ def normalize_probe(
     }
 
 
-def _find_report_json(out_dir: Path) -> Path | None:
+def _find_report_json(out_dir: Path, *, files: list[Path] | None = None) -> Path | None:
+    pool = files if files is not None else list(out_dir.glob("*.json"))
     candidates = sorted(
-        path for path in out_dir.glob("*.json")
-        if path.name != "workload_probe.json" and path.is_file()
+        path for path in pool
+        if path.suffix.lower() == ".json" and path.name != "workload_probe.json" and path.is_file()
     )
     for path in candidates:
         if "report" in path.stem.lower():
@@ -254,6 +255,30 @@ def _resolve_kaggle_slug(script_path: Path, kaggle_user: str | None, slug: str |
     return kaggle_user, kernel_slug, f"{kaggle_user}/{kernel_slug}"
 
 
+def _resolve_saved_ref(
+    save_resp: dict | None,
+    default_user: str,
+    default_slug: str,
+) -> tuple[str, str, str, str | None]:
+    user, kernel_slug = default_user, default_slug
+    version_label: str | None = None
+    if isinstance(save_resp, dict):
+        ref = save_resp.get("ref")
+        if isinstance(ref, str) and ref.strip():
+            cleaned = ref.strip().strip("/")
+            if cleaned.startswith("code/"):
+                cleaned = cleaned[len("code/"):]
+            parts = [p for p in cleaned.split("/") if p]
+            if len(parts) >= 2:
+                user, kernel_slug = parts[0], parts[1]
+        raw_ver = save_resp.get("version_number")
+        if raw_ver is None:
+            raw_ver = save_resp.get("versionNumber")
+        if raw_ver is not None and str(raw_ver).strip():
+            version_label = str(raw_ver).strip()
+    return user, kernel_slug, f"{user}/{kernel_slug}", version_label
+
+
 def _run_kaggle(
     script_path: Path,
     out_dir: Path,
@@ -268,12 +293,13 @@ def _run_kaggle(
     title = kernel_slug.replace("-", " ").title()
     script_text = script_path.read_text(encoding="utf-8")
 
-    kaggle_mcp.save_notebook(full_slug, title, script_text, token=token)
+    save_resp = kaggle_mcp.save_notebook(full_slug, title, script_text, token=token)
+    user, kernel_slug, full_slug, version_label = _resolve_saved_ref(save_resp, user, kernel_slug)
 
     deadline = time.monotonic() + timeout_sec
     last_status = "QUEUED"
     while True:
-        status_resp = kaggle_mcp.session_status(user, kernel_slug, token=token)
+        status_resp = kaggle_mcp.session_status(user, kernel_slug, version_label=version_label, token=token)
         last_status = str(status_resp.get("status", "")).upper()
         if last_status in TERMINAL_KAGGLE_STATUSES:
             break
@@ -281,18 +307,21 @@ def _run_kaggle(
             return _write_probe(out_dir, _empty_probe("kaggle", "pending", full_slug))
         time.sleep(poll_sec)
 
-    output_resp = kaggle_mcp.session_output(user, kernel_slug, token=token)
+    output_resp = kaggle_mcp.session_output(user, kernel_slug, version_label=version_label, token=token)
     log_text = output_resp.get("log") or ""
     if log_text:
         (out_dir / f"{kernel_slug}.log").write_text(log_text, encoding="utf-8")
 
+    downloaded_paths: list[Path] = []
     for file_entry in output_resp.get("files") or []:
         url = file_entry.get("url")
         file_name = file_entry.get("file_name") or file_entry.get("fileName")
         if url and file_name:
-            kaggle_mcp.download(url, out_dir / Path(file_name).name)
+            dest = out_dir / Path(file_name).name
+            kaggle_mcp.download(url, dest)
+            downloaded_paths.append(dest)
 
-    report_path = _find_report_json(out_dir)
+    report_path = _find_report_json(out_dir, files=downloaded_paths)
     if report_path is not None:
         raw_report = json.loads(report_path.read_text(encoding="utf-8"))
         return _write_probe(out_dir, normalize_probe(raw_report, backend="kaggle", source=full_slug))
@@ -680,12 +709,13 @@ def run_batch_probe(
 
     user, kernel_slug, full_slug = _resolve_kaggle_slug(runner_path, kaggle_user, slug)
     title = kernel_slug.replace("-", " ").title()
-    kaggle_mcp.save_notebook(full_slug, title, runner_source, token=token)
+    save_resp = kaggle_mcp.save_notebook(full_slug, title, runner_source, token=token)
+    user, kernel_slug, full_slug, version_label = _resolve_saved_ref(save_resp, user, kernel_slug)
 
     deadline = time.monotonic() + timeout_sec
     last_status = "QUEUED"
     while True:
-        status_resp = kaggle_mcp.session_status(user, kernel_slug, token=token)
+        status_resp = kaggle_mcp.session_status(user, kernel_slug, version_label=version_label, token=token)
         last_status = str(status_resp.get("status", "")).upper()
         if last_status in TERMINAL_KAGGLE_STATUSES:
             break
@@ -693,19 +723,25 @@ def run_batch_probe(
             return {"backend": "kaggle", "batch": True, "status": "pending", "source": full_slug, "results": []}
         time.sleep(poll_sec)
 
-    output_resp = kaggle_mcp.session_output(user, kernel_slug, token=token)
+    output_resp = kaggle_mcp.session_output(user, kernel_slug, version_label=version_label, token=token)
     log_text = output_resp.get("log") or ""
     if log_text:
         (out_path / f"{kernel_slug}.log").write_text(log_text, encoding="utf-8")
 
+    downloaded_paths: list[Path] = []
     for file_entry in output_resp.get("files") or []:
         url = file_entry.get("url")
         file_name = file_entry.get("file_name") or file_entry.get("fileName")
         if url and file_name:
-            kaggle_mcp.download(url, out_path / Path(file_name).name)
+            dest = out_path / Path(file_name).name
+            kaggle_mcp.download(url, dest)
+            downloaded_paths.append(dest)
 
-    report_path = out_path / "batch_probe_report.json"
-    if report_path.is_file():
+    report_path = next(
+        (p for p in downloaded_paths if p.name == "batch_probe_report.json" and p.is_file()),
+        None,
+    )
+    if report_path is not None:
         raw_batch = json.loads(report_path.read_text(encoding="utf-8"))
         return normalize_batch_probe(raw_batch, backend="kaggle", source=full_slug)
 
